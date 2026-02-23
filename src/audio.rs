@@ -3,13 +3,19 @@ use cpal::{SampleFormat, Stream};
 use std::f32::consts::PI;
 use std::sync::{Arc, Mutex};
 
-/// A single ringing note in the audio engine.
+/// Number of samples over which a released note fades to zero (avoids clicks).
+const FADE_OUT_SAMPLES: u32 = 512;
+
+/// A single sustained note in the audio engine.
 pub struct ActiveNote {
+    pub id: u64,
     pub frequency: f32,
     /// Current oscillator phase in radians (0..2π).
     pub phase: f32,
-    /// Samples remaining before this note goes silent.
-    pub samples_remaining: u32,
+    /// Whether the key is still held. When set to false the note fades out.
+    pub held: bool,
+    /// Samples remaining in the fade-out envelope (only meaningful when held=false).
+    pub fade_samples: u32,
 }
 
 type SharedNotes = Arc<Mutex<Vec<ActiveNote>>>;
@@ -18,13 +24,10 @@ type SharedNotes = Arc<Mutex<Vec<ActiveNote>>>;
 /// Must be kept alive for the duration of the application.
 pub struct AudioEngine {
     shared_notes: SharedNotes,
-    sample_rate: f32,
-    /// Prefixed with _ to signal intentional "keep-alive only" ownership.
     _stream: Stream,
 }
 
 impl AudioEngine {
-    /// Initialise cpal, build an output stream, and start it.
     pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
         let host = cpal::default_host();
         let device = host
@@ -40,52 +43,72 @@ impl AudioEngine {
         let shared_notes: SharedNotes = Arc::new(Mutex::new(Vec::new()));
 
         let stream = match sample_format {
-            SampleFormat::F32 => {
-                build_stream_f32(&device, &stream_config, Arc::clone(&shared_notes), sample_rate, channels)?
-            }
-            SampleFormat::I16 => {
-                build_stream_i16(&device, &stream_config, Arc::clone(&shared_notes), sample_rate, channels)?
-            }
-            SampleFormat::U16 => {
-                build_stream_u16(&device, &stream_config, Arc::clone(&shared_notes), sample_rate, channels)?
-            }
+            SampleFormat::F32 => build_stream_f32(
+                &device, &stream_config, Arc::clone(&shared_notes), sample_rate, channels,
+            )?,
+            SampleFormat::I16 => build_stream_i16(
+                &device, &stream_config, Arc::clone(&shared_notes), sample_rate, channels,
+            )?,
+            SampleFormat::U16 => build_stream_u16(
+                &device, &stream_config, Arc::clone(&shared_notes), sample_rate, channels,
+            )?,
             _ => return Err("Unsupported sample format".into()),
         };
 
         stream.play()?;
-
-        Ok(AudioEngine { shared_notes, sample_rate, _stream: stream })
+        Ok(AudioEngine { shared_notes, _stream: stream })
     }
 
-    /// Enqueue a new sine tone at `frequency` Hz lasting `duration_secs` seconds.
-    pub fn play_note(&self, frequency: f32, duration_secs: f32) {
-        let samples = (self.sample_rate * duration_secs) as u32;
+    /// Begin playing a sustained sine tone identified by `id`.
+    /// If a note with the same id is already playing it is ignored.
+    pub fn start_note(&self, id: u64, frequency: f32) {
         let mut notes = self.shared_notes.lock().unwrap();
-        notes.push(ActiveNote { frequency, phase: 0.0, samples_remaining: samples });
+        if notes.iter().any(|n| n.id == id && n.held) {
+            return;
+        }
+        notes.push(ActiveNote { id, frequency, phase: 0.0, held: true, fade_samples: 0 });
+    }
+
+    /// Release a sustained note by id, triggering a short fade-out.
+    pub fn stop_note(&self, id: u64) {
+        let mut notes = self.shared_notes.lock().unwrap();
+        for note in notes.iter_mut() {
+            if note.id == id && note.held {
+                note.held = false;
+                note.fade_samples = FADE_OUT_SAMPLES;
+            }
+        }
     }
 }
 
-/// Compute the next mixed sample value (f32, -1..1) from the note list.
-/// Advances each note's oscillator phase and decrements its remaining sample count.
+/// Mix one frame of audio from all active notes, advancing their oscillators.
 fn next_sample(notes: &mut Vec<ActiveNote>, sample_rate: f32) -> f32 {
-    let active_count = notes.iter().filter(|n| n.samples_remaining > 0).count();
-    if active_count == 0 {
-        return 0.0;
-    }
-
+    let voice_count = notes.len().max(1);
     let mut mix = 0.0f32;
-    for note in notes.iter_mut().filter(|n| n.samples_remaining > 0) {
-        mix += note.phase.sin();
+
+    for note in notes.iter_mut() {
+        let amplitude = if note.held {
+            1.0
+        } else if note.fade_samples > 0 {
+            note.fade_samples as f32 / FADE_OUT_SAMPLES as f32
+        } else {
+            0.0
+        };
+
+        mix += note.phase.sin() * amplitude;
         note.phase += 2.0 * PI * note.frequency / sample_rate;
-        // Wrap phase to prevent float precision drift over time.
         if note.phase > 2.0 * PI {
             note.phase -= 2.0 * PI;
         }
-        note.samples_remaining -= 1;
+        if !note.held && note.fade_samples > 0 {
+            note.fade_samples -= 1;
+        }
     }
 
-    // Normalise by active voice count to avoid clipping, then attenuate.
-    (mix / active_count as f32) * 0.5
+    // Remove fully silent notes.
+    notes.retain(|n| n.held || n.fade_samples > 0);
+
+    (mix / voice_count as f32) * 0.5
 }
 
 fn build_stream_f32(
@@ -101,12 +124,11 @@ fn build_stream_f32(
             let mut notes = shared_notes.lock().unwrap();
             let frames = data.len() / channels;
             for frame in 0..frames {
-                let sample = next_sample(&mut notes, sample_rate);
+                let s = next_sample(&mut notes, sample_rate);
                 for ch in 0..channels {
-                    data[frame * channels + ch] = sample;
+                    data[frame * channels + ch] = s;
                 }
             }
-            notes.retain(|n| n.samples_remaining > 0);
         },
         |err| eprintln!("Audio stream error: {err}"),
         None,
@@ -126,13 +148,12 @@ fn build_stream_i16(
             let mut notes = shared_notes.lock().unwrap();
             let frames = data.len() / channels;
             for frame in 0..frames {
-                let sample = next_sample(&mut notes, sample_rate);
-                let s_i16 = (sample * i16::MAX as f32) as i16;
+                let s = next_sample(&mut notes, sample_rate);
+                let s_i16 = (s * i16::MAX as f32) as i16;
                 for ch in 0..channels {
                     data[frame * channels + ch] = s_i16;
                 }
             }
-            notes.retain(|n| n.samples_remaining > 0);
         },
         |err| eprintln!("Audio stream error: {err}"),
         None,
@@ -152,14 +173,12 @@ fn build_stream_u16(
             let mut notes = shared_notes.lock().unwrap();
             let frames = data.len() / channels;
             for frame in 0..frames {
-                let sample = next_sample(&mut notes, sample_rate);
-                // Convert -1..1 f32 to 0..u16::MAX u16.
-                let s_u16 = ((sample + 1.0) * 0.5 * u16::MAX as f32) as u16;
+                let s = next_sample(&mut notes, sample_rate);
+                let s_u16 = ((s + 1.0) * 0.5 * u16::MAX as f32) as u16;
                 for ch in 0..channels {
                     data[frame * channels + ch] = s_u16;
                 }
             }
-            notes.retain(|n| n.samples_remaining > 0);
         },
         |err| eprintln!("Audio stream error: {err}"),
         None,

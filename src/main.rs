@@ -6,7 +6,7 @@ use app::CommaApp;
 
 fn main() -> Result<(), eframe::Error> {
     let audio = audio::AudioEngine::new().expect("Failed to initialise audio output");
-    let layout = keyboard::KeyboardLayout::new(40.0, 60.0);
+    let layout = keyboard::KeyboardLayout::new(32.0);
     let app = CommaApp::new(layout, audio);
 
     let native_options = eframe::NativeOptions {

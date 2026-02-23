@@ -1,39 +1,32 @@
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::time::Duration;
 
 use eframe::egui;
-use eframe::egui::{Color32, FontId, Pos2, Rect, Stroke, Vec2};
+use eframe::egui::{Color32, FontId, Pos2, Shape, Stroke};
 
 use crate::audio::AudioEngine;
 use crate::keyboard::KeyboardLayout;
 
-/// Pixel gap between adjacent keys.
-const GAP: f32 = 2.0;
-
-/// Duration in seconds a clicked key stays visually highlighted.
-const HIGHLIGHT_SECS: f64 = 1.0;
-
-/// Duration a sine tone plays after a click.
-const NOTE_DURATION_SECS: f32 = 1.0;
-
 pub struct CommaApp {
     pub layout: KeyboardLayout,
     pub audio: AudioEngine,
-    /// Maps (col, row) of a clicked key to the wall-clock time of the click.
-    /// Used to show the orange highlight for HIGHLIGHT_SECS after a click.
-    active_key_times: HashMap<(i32, i32), f64>,
+    /// IDs of keys currently held down.
+    held_keys: HashSet<u64>,
+    /// ID of the key the pointer was pressing last frame (for release detection).
+    pressed_key_id: Option<u64>,
 }
 
 impl CommaApp {
     pub fn new(layout: KeyboardLayout, audio: AudioEngine) -> Self {
-        CommaApp { layout, audio, active_key_times: HashMap::new() }
+        CommaApp { layout, audio, held_keys: HashSet::new(), pressed_key_id: None }
     }
 }
 
 impl eframe::App for CommaApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Top half — placeholder for the future mhz timeline.
         let half_height = ctx.screen_rect().height() / 2.0;
+
+        // Top half — placeholder for the future mhz timeline.
         egui::TopBottomPanel::top("timeline_panel")
             .exact_height(half_height)
             .show(ctx, |ui| {
@@ -51,74 +44,111 @@ impl eframe::App for CommaApp {
 
 impl CommaApp {
     fn render_keyboard(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let now = ctx.input(|i| i.time);
-        let clicked = ctx.input(|i| i.pointer.primary_clicked());
-        let mouse_pos: Option<Pos2> = ctx.input(|i| i.pointer.latest_pos());
+        let r = self.layout.hex_radius;
+
+        // Flat-top hex rotated 15° CCW — center-to-center spacing is the same
+        // as standard flat-top:
+        //   col_step_x = 1.5 * r       (columns share one angled edge)
+        //   row_step_y = r * √3        (rows are one full hex-height apart)
+        //
+        // Parallelogram: each row up shifts right by half a col_step so the
+        // left and right edges are diagonal.
+        let sq3 = 3.0_f32.sqrt();
+        let col_step_x = 1.5 * r;
+        let row_step_y = r * sq3;
+        let row_shift_x = col_step_x / 2.0; // 0.75 * r — parallelogram diagonal shift
 
         let panel_rect = ui.available_rect_before_wrap();
-        let kw = self.layout.key_width;
-        let kh = self.layout.key_height;
 
-        // Pixel origin: bottom-left corner of row 0, col 0.
-        let origin_x = panel_rect.left() + GAP;
-        let origin_y = panel_rect.bottom() - kh - GAP;
+        // Origin: center of key at (col=0, row=0).
+        let origin_x = panel_rect.left() + r;
+        let origin_y = panel_rect.bottom() - r;
 
-        // Recompute pixel rects for all keys (supports window resize).
+        // Recompute center positions for all keys.
         for key in self.layout.keys.iter_mut() {
-            let x = origin_x
-                + key.col as f32 * (kw + GAP)
-                + key.row as f32 * (kw / 2.0);
-            let y = origin_y - key.row as f32 * (kh + GAP);
-            key.rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(kw, kh));
+            key.center = Pos2::new(
+                origin_x + key.col as f32 * col_step_x + key.row as f32 * row_shift_x,
+                origin_y - key.row as f32 * row_step_y,
+            );
         }
 
-        // Handle click: find the key under the cursor and enqueue a tone.
-        if clicked {
+        // --- Input handling ---
+        let mouse_pos: Option<Pos2> = ctx.input(|i| i.pointer.latest_pos());
+        let btn_down = ctx.input(|i| i.pointer.primary_down());
+        let btn_pressed = ctx.input(|i| i.pointer.primary_pressed());
+        let btn_released = ctx.input(|i| i.pointer.primary_released());
+
+        // On button press: find which key is under the cursor and start its note.
+        if btn_pressed {
             if let Some(pos) = mouse_pos {
-                let hit = self.layout.key_at(pos).map(|k| (k.frequency, k.col, k.row));
-                if let Some((freq, col, row)) = hit {
-                    self.audio.play_note(freq, NOTE_DURATION_SECS);
-                    self.active_key_times.insert((col, row), now);
+                let hit = self.layout.key_at(pos).map(|k| (k.id, k.frequency));
+                if let Some((id, freq)) = hit {
+                    self.audio.start_note(id, freq);
+                    self.held_keys.insert(id);
+                    self.pressed_key_id = Some(id);
                 }
             }
         }
 
-        // Drop highlights that are older than HIGHLIGHT_SECS.
-        self.active_key_times.retain(|_, t| now - *t < HIGHLIGHT_SECS);
+        // On button release: stop whichever key was being held.
+        if btn_released {
+            if let Some(id) = self.pressed_key_id.take() {
+                self.audio.stop_note(id);
+                self.held_keys.remove(&id);
+            }
+        }
 
-        // Draw all keys using the egui Painter.
+        // If the button is still held but the cursor moved off the key,
+        // keep the note playing (lift-to-release model, like a real key).
+        // If the mouse button is not down at all, ensure no keys are stuck.
+        if !btn_down && !self.held_keys.is_empty() {
+            for id in self.held_keys.drain() {
+                self.audio.stop_note(id);
+            }
+            self.pressed_key_id = None;
+        }
+
+        // --- Drawing ---
         let painter = ui.painter();
 
         for key in self.layout.keys.iter() {
-            let is_active = self.active_key_times.contains_key(&(key.col, key.row));
+            let is_held = self.held_keys.contains(&key.id);
 
-            let fill = if is_active {
-                Color32::from_rgb(255, 180, 60) // orange highlight
+            let fill = if is_held {
+                Color32::from_rgb(255, 180, 60)      // orange: active
             } else if key.is_natural() {
-                Color32::from_rgb(220, 220, 215) // natural key: off-white
+                Color32::from_rgb(215, 215, 210)     // off-white: natural
             } else {
-                Color32::from_rgb(55, 55, 60)   // accidental key: near-black
+                Color32::from_rgb(55, 55, 60)        // near-black: accidental
             };
 
-            let text_color = if key.is_natural() && !is_active {
-                Color32::from_rgb(30, 30, 30)
+            let text_color = if key.is_natural() && !is_held {
+                Color32::from_rgb(20, 20, 20)
             } else {
-                Color32::from_rgb(240, 240, 240)
+                Color32::from_rgb(245, 245, 245)
             };
 
-            painter.rect_filled(key.rect, 3.0, fill);
-            painter.rect_stroke(key.rect, 3.0, Stroke::new(1.0, Color32::from_rgb(0, 0, 0)));
+            let verts = KeyboardLayout::hex_vertices(key.center, r);
+            let points: Vec<Pos2> = verts.to_vec();
+
+            painter.add(Shape::convex_polygon(
+                points,
+                fill,
+                Stroke::new(1.5, Color32::from_rgb(0, 0, 0)),
+            ));
 
             painter.text(
-                key.rect.center(),
+                key.center,
                 egui::Align2::CENTER_CENTER,
                 key.label,
-                FontId::proportional(9.5),
+                FontId::proportional(r * 0.38),
                 text_color,
             );
         }
 
-        // Repaint frequently so highlights fade on time.
-        ctx.request_repaint_after(Duration::from_millis(50));
+        // Repaint continuously while any key is held; otherwise on next event.
+        if !self.held_keys.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
     }
 }
