@@ -6,7 +6,7 @@ use eframe::egui::{Color32, FontId, Pos2, Shape, Stroke};
 
 use crate::audio::AudioEngine;
 use crate::keyboard::KeyboardLayout;
-use crate::lumatone::LumatoneLayout;
+use crate::lumatone::{LumatoneLayout, Section};
 
 /// Which keyboard layout is displayed in the bottom panel.
 #[derive(Clone, Copy, PartialEq)]
@@ -340,32 +340,35 @@ impl CommaApp {
         let pointer_over_ui = ctx.is_pointer_over_area();
 
         if self.edit_mode {
-            // In edit mode: clicking selects a key for the popup.
+            // In edit mode: clicking a Main key selects it; thumb keys are ignored.
             if btn_pressed && !pointer_over_ui {
                 if let Some(pos) = mouse_pos {
                     if let Some(k) = self.lumatone.key_at(pos) {
-                        let new_sel = (k.hand, k.index);
-                        // Pre-fill input with existing ratio if any.
-                        self.ratio_input = k.ratio
-                            .map(|(n, d)| format!("{}:{}", n, d))
-                            .unwrap_or_default();
-                        self.ratio_error = None;
-                        self.selected_key = Some(new_sel);
+                        if k.section == Section::Main {
+                            let new_sel = (k.hand, k.index);
+                            self.ratio_input = k.ratio
+                                .map(|(n, d)| format!("{}:{}", n, d))
+                                .unwrap_or_default();
+                            self.ratio_error = None;
+                            self.selected_key = Some(new_sel);
+                        }
                     }
                 }
             }
         } else {
-            // Normal play mode.
+            // Normal play mode. Thumb keys are silent for now (no action assigned yet).
             if btn_pressed && !pointer_over_ui {
                 if let Some(pos) = mouse_pos {
                     if let Some(k) = self.lumatone.key_at(pos) {
-                        let freq = key_frequency(k.ring, k.ratio);
-                        if let Some(freq) = freq {
-                            let id = lumatone_key_id(k.hand, k.index);
-                            self.audio.start_note(id, freq);
-                            self.held_keys.insert(id);
-                            self.pressed_key_id = Some(id);
-                            self.current_freq = Some(freq);
+                        if k.section == Section::Main {
+                            let freq = key_frequency(k.ring, k.ratio);
+                            if let Some(freq) = freq {
+                                let id = lumatone_key_id(k.hand, k.index, k.section);
+                                self.audio.start_note(id, freq);
+                                self.held_keys.insert(id);
+                                self.pressed_key_id = Some(id);
+                                self.current_freq = Some(freq);
+                            }
                         }
                     }
                 }
@@ -417,29 +420,39 @@ impl CommaApp {
         );
 
         // Collect key data before borrowing self mutably for the popup.
-        let key_data: Vec<(u8, u8, u8, Pos2, Option<(u32, u32)>)> = self.lumatone.keys.iter()
-            .map(|k| (k.hand, k.index, k.ring, k.center, k.ratio))
+        let key_data: Vec<(u8, u8, u8, Section, Pos2, Option<(u32, u32)>)> = self.lumatone.keys.iter()
+            .map(|k| (k.hand, k.index, k.ring, k.section, k.center, k.ratio))
             .collect();
 
         // --- Draw keys ---
-        for &(hand, index, ring, center, ratio) in &key_data {
-            let id = lumatone_key_id(hand, index);
+        for &(hand, index, ring, section, center, ratio) in &key_data {
+            let id = lumatone_key_id(hand, index, section);
             let is_held = self.held_keys.contains(&id);
-            let is_selected = self.edit_mode && self.selected_key == Some((hand, index));
+            let is_selected = self.edit_mode
+                && section == Section::Main
+                && self.selected_key == Some((hand, index));
 
             let fill = if is_selected {
                 Color32::from_rgb(200, 150, 40)
             } else if is_held {
                 Color32::from_rgb(255, 180, 60)
             } else {
-                match (hand, ring) {
-                    (0, 0) => Color32::from_rgb(80,  130, 200),
-                    (0, 1) => Color32::from_rgb(55,  90,  150),
-                    (0, _) => Color32::from_rgb(35,  55,  100),
-                    (1, 0) => Color32::from_rgb(60,  180, 150),
-                    (1, 1) => Color32::from_rgb(40,  130, 110),
-                    (1, _) => Color32::from_rgb(25,  80,  70),
-                    _      => Color32::from_rgb(60,  60,  60),
+                match (hand, ring, section) {
+                    // Left main — blue palette
+                    (0, 0, Section::Main) => Color32::from_rgb(80,  130, 200),
+                    (0, 1, Section::Main) => Color32::from_rgb(55,  90,  150),
+                    (0, _, Section::Main) => Color32::from_rgb(35,  55,  100),
+                    // Right main — teal palette
+                    (1, 0, Section::Main) => Color32::from_rgb(60,  180, 150),
+                    (1, 1, Section::Main) => Color32::from_rgb(40,  130, 110),
+                    (1, _, Section::Main) => Color32::from_rgb(25,  80,  70),
+                    // Left thumb — muted purple
+                    (0, 0, Section::Thumb) => Color32::from_rgb(100, 70,  140),
+                    (0, _, Section::Thumb) => Color32::from_rgb(70,  50,  100),
+                    // Right thumb — muted amber
+                    (1, 0, Section::Thumb) => Color32::from_rgb(140, 100, 50),
+                    (1, _, Section::Thumb) => Color32::from_rgb(100, 70,  35),
+                    _                      => Color32::from_rgb(60,  60,  60),
                 }
             };
 
@@ -456,17 +469,22 @@ impl CommaApp {
                 Stroke::new(if is_selected { 2.5 } else { 1.5 }, stroke_color),
             ));
 
-            // Label: ratio string if assigned, otherwise ring symbol.
-            let label = match ratio {
-                Some((n, d)) => format!("{}:{}", n, d),
-                None => match ring {
+            // Label: ratio string for main keys if assigned, ring symbol otherwise.
+            // Thumb keys always show their ring symbol (no ratio assignment).
+            let label = match (section, ratio) {
+                (Section::Main, Some((n, d))) => format!("{}:{}", n, d),
+                _ => match ring {
                     0 => "●".to_string(),
                     1 => "○".to_string(),
                     _ => "·".to_string(),
                 },
             };
 
-            let font_size = if ratio.is_some() { r * 0.32 } else { r * 0.38 };
+            let font_size = if matches!(section, Section::Main) && ratio.is_some() {
+                r * 0.32
+            } else {
+                r * 0.38
+            };
             painter.text(
                 center,
                 egui::Align2::CENTER_CENTER,
@@ -479,10 +497,10 @@ impl CommaApp {
         // --- Edit popup ---
         if self.edit_mode {
             if let Some((sel_hand, sel_index)) = self.selected_key {
-                // Find the selected key's center for popup placement.
+                // Find the selected Main key's center for popup placement.
                 let sel_center = key_data.iter()
-                    .find(|&&(h, i, ..)| h == sel_hand && i == sel_index)
-                    .map(|&(_, _, _, c, _)| c);
+                    .find(|&&(h, i, _, s, _, _)| h == sel_hand && i == sel_index && s == Section::Main)
+                    .map(|&(_, _, _, _, c, _)| c);
 
                 let hand_name = if sel_hand == 0 { "Left" } else { "Right" };
                 let win_title = format!("Key — {} Hand · #{}", hand_name, sel_index);
@@ -526,7 +544,7 @@ impl CommaApp {
                     match parse_ratio(&self.ratio_input) {
                         Ok((n, d)) => {
                             if let Some(k) = self.lumatone.keys.iter_mut()
-                                .find(|k| k.hand == sel_hand && k.index == sel_index)
+                                .find(|k| k.section == Section::Main && k.hand == sel_hand && k.index == sel_index)
                             {
                                 k.ratio = Some((n, d));
                             }
@@ -541,7 +559,7 @@ impl CommaApp {
 
                 if clear_clicked {
                     if let Some(k) = self.lumatone.keys.iter_mut()
-                        .find(|k| k.hand == sel_hand && k.index == sel_index)
+                        .find(|k| k.section == Section::Main && k.hand == sel_hand && k.index == sel_index)
                     {
                         k.ratio = None;
                     }
@@ -562,9 +580,10 @@ impl CommaApp {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Encode a Lumatone key's (hand, index) as a unique u64 id.
-fn lumatone_key_id(hand: u8, index: u8) -> u64 {
-    0x8000_0000_u64 | ((hand as u64) << 8) | index as u64
+/// Encode a Lumatone key's (hand, index, section) as a unique u64 id.
+fn lumatone_key_id(hand: u8, index: u8, section: Section) -> u64 {
+    let section_bit: u64 = if section == Section::Thumb { 1 << 16 } else { 0 };
+    0x8000_0000_u64 | section_bit | ((hand as u64) << 8) | index as u64
 }
 
 /// Compute the frequency for a Lumatone key.

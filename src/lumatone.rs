@@ -1,39 +1,42 @@
 use eframe::egui;
 
+/// Whether a key belongs to the main finger cluster or the thumb cluster.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Section {
+    Main,
+    Thumb,
+}
+
 /// A single hex key in the Lumatone-style dual-hand layout.
 #[derive(Clone)]
 pub struct HexKey {
     /// Which hand this key belongs to (0 = left, 1 = right).
     pub hand: u8,
-    /// Index within the hand (0–18).
+    /// Index within the hand's section.
+    ///   Main:  0 = center, 1–6 = ring 1, 7–18 = ring 2
+    ///   Thumb: 0 = center, 1–6 = ring 1
     pub index: u8,
-    /// Ring: 0 = center, 1 = inner (6 keys), 2 = outer (12 keys).
+    /// Ring: 0 = center, 1 = inner (6 keys), 2 = outer (12 keys, main only).
     pub ring: u8,
+    /// Which section this key belongs to.
+    pub section: Section,
     /// Center pixel position. Updated each frame.
     pub center: egui::Pos2,
-    /// User-assigned ratio (numerator, denominator), e.g. Some((3, 2)) for 3:2.
+    /// User-assigned ratio (numerator, denominator). Never set for thumb keys.
     pub ratio: Option<(u32, u32)>,
 }
 
 /// Serialisable key map — "hand:index" → (numerator, denominator).
 pub type KeyMap = std::collections::HashMap<String, (u32, u32)>;
 
-/// Encode a key's identity as a map key string.
+/// Encode a main-section key's identity as a map key string.
 pub fn key_map_id(hand: u8, index: u8) -> String {
     format!("{}:{}", hand, index)
 }
 
-/// Hex grid offsets in standard flat-top axial coordinates (q, r).
-///
-/// Pixel conversion (y increases downward on screen):
-///   px = cx + hex_radius * 1.5 * q
-///   py = cy + hex_radius * (√3/2 * q + √3 * r)
-///
-/// The 6 ring-1 directions:
-///   E  (+1,  0)   NE (+1, -1)   NW ( 0, -1)
-///   W  (-1,  0)   SW (-1, +1)   SE ( 0, +1)
-///
-/// Ring-2 cells satisfy max(|q|, |r|, |q+r|) == 2, giving exactly 12 positions.
+// ---------------------------------------------------------------------------
+// Axial offsets
+// ---------------------------------------------------------------------------
 
 const RING0: [(i32, i32); 1] = [(0, 0)];
 
@@ -63,7 +66,11 @@ const RING2: [(i32, i32); 12] = [
     ( 1,  1),   // SE + E
 ];
 
-/// The full Lumatone dual-hand layout.
+// ---------------------------------------------------------------------------
+// Layout
+// ---------------------------------------------------------------------------
+
+/// The full Lumatone dual-hand layout (main + thumb clusters).
 pub struct LumatoneLayout {
     pub keys: Vec<HexKey>,
     /// Center-to-vertex radius of each hexagon (pixels).
@@ -72,17 +79,23 @@ pub struct LumatoneLayout {
 
 impl LumatoneLayout {
     pub fn new(hex_radius: f32) -> Self {
-        let mut keys = Vec::with_capacity(38);
+        // 2 hands × (19 main + 7 thumb) = 52 keys total.
+        let mut keys = Vec::with_capacity(52);
 
         for hand in 0u8..2 {
-            for (idx, &_) in RING0.iter().enumerate() {
-                keys.push(HexKey { hand, index: idx as u8, ring: 0, center: egui::Pos2::ZERO, ratio: None });
-            }
+            // --- Main cluster (19 keys) ---
+            keys.push(HexKey { hand, index: 0, ring: 0, section: Section::Main, center: egui::Pos2::ZERO, ratio: None });
             for (idx, &_) in RING1.iter().enumerate() {
-                keys.push(HexKey { hand, index: 1 + idx as u8, ring: 1, center: egui::Pos2::ZERO, ratio: None });
+                keys.push(HexKey { hand, index: 1 + idx as u8, ring: 1, section: Section::Main, center: egui::Pos2::ZERO, ratio: None });
             }
             for (idx, &_) in RING2.iter().enumerate() {
-                keys.push(HexKey { hand, index: 7 + idx as u8, ring: 2, center: egui::Pos2::ZERO, ratio: None });
+                keys.push(HexKey { hand, index: 7 + idx as u8, ring: 2, section: Section::Main, center: egui::Pos2::ZERO, ratio: None });
+            }
+
+            // --- Thumb cluster (7 keys: center + ring 1) ---
+            keys.push(HexKey { hand, index: 0, ring: 0, section: Section::Thumb, center: egui::Pos2::ZERO, ratio: None });
+            for (idx, &_) in RING1.iter().enumerate() {
+                keys.push(HexKey { hand, index: 1 + idx as u8, ring: 1, section: Section::Thumb, center: egui::Pos2::ZERO, ratio: None });
             }
         }
 
@@ -93,36 +106,81 @@ impl LumatoneLayout {
         let r = self.hex_radius;
         let sq3 = 3.0_f32.sqrt();
 
-        // Cluster spans q in -2..=2, r in -2..=2.
-        // Max pixel extent from center: q=2 → px offset = 1.5*r*2 = 3r plus half a hex width.
+        // ---- Main cluster geometry ----
+        // Spans q ∈ [-2, 2], r ∈ [-2, 2] in axial coords.
         let cluster_half_w = 3.0 * r + sq3 * r / 2.0;
-        // Max pixel extent vertically: r=2 → py offset = sq3*r*2, plus q contribution.
         let cluster_half_h = sq3 * r * 2.5;
+
+        // ---- Thumb cluster geometry ----
+        // Spans q ∈ [-1, 1], r ∈ [-1, 1] — one hex radius in all directions.
+        let thumb_half_h = sq3 * r * 1.0 + r * 0.5; // approx bottom of ring-1
+
+        // Gap between clusters: one hex height (√3 * r).
+        let hex_gap = sq3 * r;
 
         let mid_x = panel_rect.center().x;
         let mid_y = panel_rect.center().y;
 
+        // Shift main clusters up slightly so thumbs fit beneath within the panel.
+        let total_half_h = cluster_half_h + hex_gap + thumb_half_h;
+        let layout_cy = mid_y.clamp(
+            panel_rect.top()    + total_half_h,
+            panel_rect.bottom() - total_half_h,
+        );
+
+        // Main cluster horizontal centers (gap of 2r between them).
         let gap = r * 2.0;
         let left_cx  = mid_x - cluster_half_w - gap / 2.0;
         let right_cx = mid_x + cluster_half_w + gap / 2.0;
 
-        let cy = mid_y.clamp(
-            panel_rect.top()    + cluster_half_h,
-            panel_rect.bottom() - cluster_half_h,
-        );
+        // Main cluster vertical center — shifted upward so thumbs fit.
+        let main_cy = layout_cy - (hex_gap + thumb_half_h) / 2.0;
 
-        // Build index → axial lookup.
-        let mut axial: Vec<(i32, i32)> = Vec::with_capacity(19);
-        axial.push(RING0[0]);
-        axial.extend_from_slice(&RING1);
-        axial.extend_from_slice(&RING2);
+        // Bottom edge of each main cluster.
+        let main_bottom = main_cy + cluster_half_h;
+
+        // Thumb centers: one hex gap below the main bottom, shifted inward.
+        let thumb_cy = main_bottom + hex_gap + r; // +r to account for thumb_half_h top
+
+        // Thumbs sit inward toward center: half the main cluster width apart from
+        // the screen center, with one hex gap between them.
+        let thumb_half_gap = r * 1.5; // half the gap between the two thumb clusters
+        let left_thumb_cx  = mid_x - thumb_half_gap - sq3 * r; // center of left thumb
+        let right_thumb_cx = mid_x + thumb_half_gap + sq3 * r; // center of right thumb
+
+        // Build axial lookup tables.
+        let main_axial: Vec<(i32, i32)> = {
+            let mut v = Vec::with_capacity(19);
+            v.push(RING0[0]);
+            v.extend_from_slice(&RING1);
+            v.extend_from_slice(&RING2);
+            v
+        };
+
+        let thumb_axial: Vec<(i32, i32)> = {
+            let mut v = Vec::with_capacity(7);
+            v.push(RING0[0]);
+            v.extend_from_slice(&RING1);
+            v
+        };
 
         for key in self.keys.iter_mut() {
-            let (q, rv) = axial[key.index as usize];
-            let cx = if key.hand == 0 { left_cx } else { right_cx };
-            let px = cx + r * 1.5 * q as f32;
-            let py = cy + r * (sq3 / 2.0 * q as f32 + sq3 * rv as f32);
-            key.center = egui::Pos2::new(px, py);
+            match key.section {
+                Section::Main => {
+                    let (q, rv) = main_axial[key.index as usize];
+                    let cx = if key.hand == 0 { left_cx } else { right_cx };
+                    let px = cx + r * 1.5 * q as f32;
+                    let py = main_cy + r * (sq3 / 2.0 * q as f32 + sq3 * rv as f32);
+                    key.center = egui::Pos2::new(px, py);
+                }
+                Section::Thumb => {
+                    let (q, rv) = thumb_axial[key.index as usize];
+                    let cx = if key.hand == 0 { left_thumb_cx } else { right_thumb_cx };
+                    let px = cx + r * 1.5 * q as f32;
+                    let py = thumb_cy + r * (sq3 / 2.0 * q as f32 + sq3 * rv as f32);
+                    key.center = egui::Pos2::new(px, py);
+                }
+            }
         }
     }
 
