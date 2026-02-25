@@ -12,6 +12,8 @@ A just intonation digital keyboard
 
 # Todo
 - show ratios for 1:2 through 1:10, and the inverse
+- consider also using the golden ratio as an interval lol
+    - both positive and negative
 - create second keyboard mode that is just keys for the intervals, relative to the fundamental frequency
     - ie, play an a (440), keys above and below are the ratios based off of 440
     - then, have the next note played become the fundamental frequency, and have all of the notes above and below recalculate
@@ -49,4 +51,13 @@ A just intonation digital keyboard
         - could have a center key as the fundamental with the more common intervals around the center
         - then more abstract ratios further away
         - if we continue with the 2 sections/hands approach, then it would make sense to have 2 sections with the intervals above to the right and below to the left of the "circles"
-        
+
+## Links/Research
+- https://www.reddit.com/r/microtonal/comments/1plb6bo/a_microtonal_hexgrid_visualizer_for_exploring/
+- https://en.wikipedia.org/wiki/Harmonic_series_(music)
+- https://en.wikipedia.org/wiki/Generalized_keyboard
+- similar idea https://www.reddit.com/r/classicalmusic/comments/15wk2ah/a_just_intonation_keyboard_with_shifting_tonality/
+- https://archive.bridgesmathart.org/2018/bridges2018-403.pdf
+- https://en.wikipedia.org/wiki/Just_intonation
+- https://music.stackexchange.com/questions/7986/why-is-just-intonation-impractical
+- https://en.wikipedia.org/wiki/Pythagorean_tuning

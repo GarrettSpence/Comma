@@ -1,6 +1,7 @@
 mod app;
 mod audio;
 mod keyboard;
+mod lumatone;
 
 use app::CommaApp;
 
