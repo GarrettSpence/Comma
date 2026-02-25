@@ -15,6 +15,13 @@ pub enum LayoutMode {
     Lumatone,
 }
 
+/// How the frequency axis is scaled in the timeline panel.
+#[derive(Clone, Copy, PartialEq)]
+pub enum TimelineScale {
+    Linear,
+    Logarithmic,
+}
+
 pub struct CommaApp {
     pub layout: KeyboardLayout,
     pub lumatone: LumatoneLayout,
@@ -43,6 +50,8 @@ pub struct CommaApp {
     /// The current fundamental frequency in Hz. Fixed at 440 in harmonic mode;
     /// updated to the last played note in melodic mode.
     fundamental_hz: f32,
+    /// How the frequency axis is scaled in the timeline panel.
+    timeline_scale: TimelineScale,
 }
 
 impl CommaApp {
@@ -66,6 +75,7 @@ impl CommaApp {
             thumb_action_selection: None,
             melodic_mode: false,
             fundamental_hz: 440.0,
+            timeline_scale: TimelineScale::Logarithmic,
         }
     }
 }
@@ -83,10 +93,23 @@ impl eframe::App for CommaApp {
         let ratio_error = &mut self.ratio_error;
         let selected_thumb = &mut self.selected_thumb;
         let melodic_mode = self.melodic_mode;
+        let timeline_scale = &mut self.timeline_scale;
+        // Collect unique user-assigned ratios from all Main keys.
+        let mut assigned_ratios: Vec<(u32, u32)> = self.lumatone.keys.iter()
+            .filter(|k| k.section == crate::lumatone::Section::Main)
+            .filter_map(|k| k.ratio)
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+        assigned_ratios.sort_by(|a, b| {
+            let fa = a.0 as f32 / a.1 as f32;
+            let fb = b.0 as f32 / b.1 as f32;
+            fa.partial_cmp(&fb).unwrap()
+        });
         egui::TopBottomPanel::top("timeline_panel")
             .exact_height(half_height)
             .show(ctx, |ui| {
-                render_timeline(ui, current_freq, mode, edit_mode, selected_key, ratio_input, ratio_error, selected_thumb, melodic_mode);
+                render_timeline(ui, current_freq, &assigned_ratios, timeline_scale, mode, edit_mode, selected_key, ratio_input, ratio_error, selected_thumb, melodic_mode);
             });
 
         // Bottom half — the active keyboard layout.
@@ -104,6 +127,8 @@ impl eframe::App for CommaApp {
 fn render_timeline(
     ui: &mut egui::Ui,
     freq: Option<f32>,
+    assigned_ratios: &[(u32, u32)],
+    timeline_scale: &mut TimelineScale,
     mode: &mut LayoutMode,
     edit_mode: &mut bool,
     selected_key: &mut Option<(u8, u8)>,
@@ -148,10 +173,33 @@ fn render_timeline(
         *selected_thumb = None;
     }
 
-    // --- Edit keys button (only shown in Lumatone mode, to its left) ---
+    // --- Timeline scale cycle button (always visible, left of layout button) ---
+    {
+        let scale_label = match *timeline_scale {
+            TimelineScale::Linear      => "Scale: Linear",
+            TimelineScale::Logarithmic => "Scale: Log",
+        };
+        let scale_size = egui::vec2(90.0, 26.0);
+        let scale_pos = egui::pos2(btn_pos.x - scale_size.x - 8.0, rect.top() + 10.0);
+        let scale_rect = egui::Rect::from_min_size(scale_pos, scale_size);
+        if ui.put(
+            scale_rect,
+            egui::Button::new(egui::RichText::new(scale_label).size(12.0))
+                .fill(Color32::from_rgb(30, 45, 40))
+                .stroke(Stroke::new(1.0, Color32::from_rgb(80, 160, 120))),
+        ).clicked() {
+            *timeline_scale = match *timeline_scale {
+                TimelineScale::Linear      => TimelineScale::Logarithmic,
+                TimelineScale::Logarithmic => TimelineScale::Linear,
+            };
+        }
+    }
+
+    // --- Edit keys button (only shown in Lumatone mode, to its left of scale button) ---
     if *mode == LayoutMode::Lumatone {
+        let scale_left = btn_pos.x - 90.0 - 8.0;
         let edit_size = egui::vec2(100.0, 26.0);
-        let edit_pos = egui::pos2(btn_pos.x - edit_size.x - 8.0, rect.top() + 10.0);
+        let edit_pos = egui::pos2(scale_left - edit_size.x - 8.0, rect.top() + 10.0);
         let edit_rect = egui::Rect::from_min_size(edit_pos, edit_size);
 
         let edit_label = if *edit_mode { "Done editing" } else { "Edit keys" };
@@ -208,35 +256,66 @@ fn render_timeline(
 
     let min_freq = hz / 2.0;
     let max_freq = hz * 2.0;
-    let freq_range = max_freq - min_freq;
 
+    // Build markers from user-assigned ratios. Always include 1:1, 1:2, 2:1 as anchors.
     struct Marker {
-        ratio_label: &'static str,
+        ratio_label: String,
         frequency: f32,
     }
 
-    let markers = [
-        Marker { ratio_label: "2:3", frequency: hz * (2.0/3.0) },
-        Marker { ratio_label: "3:4", frequency: hz * (3.0/4.0) },
-        Marker { ratio_label: "4:5", frequency: hz * (4.0/5.0) },
-        Marker { ratio_label: "5:6", frequency: hz * (5.0/6.0) },
-        Marker { ratio_label: "1:2", frequency: hz / 2.0 },
-        Marker { ratio_label: "1:1", frequency: hz        },
-        Marker { ratio_label: "2:1", frequency: hz * 2.0       },
-        Marker { ratio_label: "3:2", frequency: hz * (3.0/2.0) },
-        Marker { ratio_label: "4:3", frequency: hz * (4.0/3.0) },
-        Marker { ratio_label: "5:4", frequency: hz * (5.0/4.0) },
-        Marker { ratio_label: "6:5", frequency: hz * (6.0/5.0) },
+    let mut markers: Vec<Marker> = vec![
+        Marker { ratio_label: "1:2".into(), frequency: hz / 2.0 },
+        Marker { ratio_label: "1:1".into(), frequency: hz },
+        Marker { ratio_label: "2:1".into(), frequency: hz * 2.0 },
     ];
+    for &(n, d) in assigned_ratios {
+        let frequency = hz * n as f32 / d as f32;
+        // Only show if within the visible 1:2 – 2:1 range and not already an anchor.
+        if frequency >= min_freq && frequency <= max_freq {
+            let label = format!("{}:{}", n, d);
+            if !matches!(label.as_str(), "1:1" | "1:2" | "2:1") {
+                markers.push(Marker { ratio_label: label, frequency });
+            }
+        }
+    }
 
     let line_top    = rect.top() + 4.0;
     let line_bottom = rect.bottom() - 4.0;
     let label_y     = rect.top() + 10.0;
     let ratio_y     = rect.top() + 28.0;
 
+    // Inset the usable drawing area so the edge labels stay readable.
+    let pad = 36.0_f32;
+    let draw_left  = rect.left()  + pad;
+    let draw_width = rect.width() - pad * 2.0;
+
+    // Map a frequency to a [0,1] position along the timeline axis.
+    // Log: equal pitch-distance = equal visual distance (octave-correct).
+    // Exp: exaggerates the lower end, compresses the upper.
+    // Linear: proportional to raw Hz.
+    let freq_to_t = |f: f32| -> f32 {
+        match *timeline_scale {
+            TimelineScale::Logarithmic => {
+                (f / min_freq).log2() / (max_freq / min_freq).log2()
+            }
+            TimelineScale::Linear => {
+                (f - min_freq) / (max_freq - min_freq)
+            }
+        }
+    };
+
     for m in &markers {
-        let t = (m.frequency - min_freq) / freq_range;
-        let x = rect.left() + rect.width() * t;
+        let t = freq_to_t(m.frequency);
+        let x = draw_left + draw_width * t;
+
+        // Edge anchors: align text to their respective edge so it stays fully visible.
+        let text_align = if t <= 0.0 {
+            egui::Align2::LEFT_TOP
+        } else if t >= 1.0 {
+            egui::Align2::RIGHT_TOP
+        } else {
+            egui::Align2::CENTER_TOP
+        };
 
         painter.line_segment(
             [Pos2::new(x, line_top), Pos2::new(x, line_bottom)],
@@ -245,7 +324,7 @@ fn render_timeline(
 
         painter.text(
             Pos2::new(x, label_y),
-            egui::Align2::CENTER_TOP,
+            text_align,
             format!("{:.2} Hz", m.frequency),
             FontId::proportional(13.0),
             Color32::from_rgb(220, 220, 240),
@@ -253,8 +332,8 @@ fn render_timeline(
 
         painter.text(
             Pos2::new(x, ratio_y),
-            egui::Align2::CENTER_TOP,
-            m.ratio_label,
+            text_align,
+            &m.ratio_label,
             FontId::proportional(12.0),
             Color32::from_rgb(160, 200, 255),
         );

@@ -5,6 +5,11 @@ A just intonation digital keyboard
 ## todo
 - display shows our assigned ratios
 - keyboard thing for testing, map keys to keyboard
+- wave form display
+- display 12tet relative notes on the grid
+- mutiple notes/harmonic
+    - show lcd/mcd of frequencies/ratios being played
+
 
 ## Tech Stack
 - Rust with Cpal and Egui
