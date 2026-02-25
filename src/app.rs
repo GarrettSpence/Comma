@@ -52,6 +52,12 @@ pub struct CommaApp {
     fundamental_hz: f32,
     /// How the frequency axis is scaled in the timeline panel.
     timeline_scale: TimelineScale,
+    /// True while waiting for the user to press a physical key to bind to the
+    /// currently selected hex key in edit mode.
+    awaiting_keyboard_bind: bool,
+    /// IDs of Lumatone keys currently held via physical keyboard (separate from
+    /// mouse-held keys so the two input paths don't interfere).
+    kb_held_keys: HashSet<u64>,
 }
 
 impl CommaApp {
@@ -76,6 +82,8 @@ impl CommaApp {
             melodic_mode: false,
             fundamental_hz: 440.0,
             timeline_scale: TimelineScale::Logarithmic,
+            awaiting_keyboard_bind: false,
+            kb_held_keys: HashSet::new(),
         }
     }
 }
@@ -453,6 +461,27 @@ impl CommaApp {
         // Don't process key clicks when the pointer is over a UI widget (e.g. the edit popup).
         let pointer_over_ui = ctx.is_pointer_over_area();
 
+        // Collect physical keyboard events for this frame.
+        let kb_events: Vec<(egui::Key, bool)> = ctx.input(|i| {
+            i.events.iter().filter_map(|e| {
+                if let egui::Event::Key { key, pressed, .. } = e {
+                    Some((*key, *pressed))
+                } else {
+                    None
+                }
+            }).collect()
+        });
+
+        // Stop all keyboard-held notes when the window loses focus to prevent stuck notes.
+        let lost_focus = ctx.input(|i| {
+            i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false)))
+        });
+        if lost_focus {
+            for id in self.kb_held_keys.drain() {
+                self.audio.stop_note(id);
+            }
+        }
+
         if self.edit_mode {
             // In edit mode: clicking a Main key opens ratio editor,
             // clicking a Thumb key opens action editor.
@@ -467,6 +496,7 @@ impl CommaApp {
                                 self.ratio_error = None;
                                 self.selected_key = Some((k.hand, k.index));
                                 self.selected_thumb = None;
+                                self.awaiting_keyboard_bind = false;
                             }
                             Section::Thumb => {
                                 self.thumb_action_selection = k.action
@@ -475,13 +505,54 @@ impl CommaApp {
                                 self.selected_key = None;
                                 self.ratio_input.clear();
                                 self.ratio_error = None;
+                                self.awaiting_keyboard_bind = false;
                             }
                         }
                     }
                 }
             }
+
+            // Bind-capture: intercept the next physical key press and assign it
+            // to the currently selected hex key.
+            if self.awaiting_keyboard_bind {
+                for &(key, pressed) in &kb_events {
+                    if !pressed { continue; }
+                    match key {
+                        egui::Key::Escape => {
+                            self.awaiting_keyboard_bind = false;
+                        }
+                        egui::Key::Backspace | egui::Key::Delete => {
+                            // Clear any binding that points to the selected key.
+                            let sel = self.selected_key.map(|(h, i)| (h, i, Section::Main))
+                                .or_else(|| self.selected_thumb.map(|(h, i)| (h, i, Section::Thumb)));
+                            if let Some((sh, si, ss)) = sel {
+                                self.lumatone.keyboard_map.retain(|_, &mut (h, i, s)| {
+                                    !(h == sh && i == si && s == ss)
+                                });
+                                crate::config::save(&self.lumatone);
+                            }
+                            self.awaiting_keyboard_bind = false;
+                        }
+                        _ => {
+                            let sel = self.selected_key.map(|(h, i)| (h, i, Section::Main))
+                                .or_else(|| self.selected_thumb.map(|(h, i)| (h, i, Section::Thumb)));
+                            if let Some((sh, si, ss)) = sel {
+                                // A physical key maps to exactly one hex key — remove stale entries.
+                                self.lumatone.keyboard_map.remove(&key);
+                                self.lumatone.keyboard_map.retain(|_, &mut (h, i, s)| {
+                                    !(h == sh && i == si && s == ss)
+                                });
+                                self.lumatone.keyboard_map.insert(key, (sh, si, ss));
+                                crate::config::save(&self.lumatone);
+                            }
+                            self.awaiting_keyboard_bind = false;
+                        }
+                    }
+                    break; // handle only the first key-down event
+                }
+            }
         } else {
-            // Normal play mode.
+            // Normal play mode — mouse input.
             if btn_pressed && !pointer_over_ui {
                 if let Some(pos) = mouse_pos {
                     if let Some(k) = self.lumatone.key_at(pos) {
@@ -530,6 +601,50 @@ impl CommaApp {
                 }
                 self.pressed_key_id = None;
             }
+
+            // Normal play mode — keyboard input.
+            for &(key, pressed) in &kb_events {
+                if let Some(&(hand, index, section)) = self.lumatone.keyboard_map.get(&key) {
+                    let id = lumatone_key_id(hand, index, section);
+                    if pressed {
+                        match section {
+                            Section::Main => {
+                                if let Some(k) = self.lumatone.keys.iter()
+                                    .find(|k| k.hand == hand && k.index == index && k.section == Section::Main)
+                                {
+                                    if let Some(freq) = key_frequency(k.ring, k.ratio, self.fundamental_hz) {
+                                        self.audio.start_note(id, freq);
+                                        self.kb_held_keys.insert(id);
+                                        self.current_freq = Some(freq);
+                                        if self.melodic_mode {
+                                            self.fundamental_hz = freq;
+                                        }
+                                    }
+                                }
+                            }
+                            Section::Thumb => {
+                                if let Some(k) = self.lumatone.keys.iter()
+                                    .find(|k| k.hand == hand && k.index == index && k.section == Section::Thumb)
+                                {
+                                    if let Some(action) = k.action {
+                                        match action {
+                                            ThumbAction::MelodicModeToggle => {
+                                                self.melodic_mode = !self.melodic_mode;
+                                                if !self.melodic_mode {
+                                                    self.fundamental_hz = 440.0;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        self.audio.stop_note(id);
+                        self.kb_held_keys.remove(&id);
+                    }
+                }
+            }
         }
 
         // --- Background ---
@@ -570,7 +685,7 @@ impl CommaApp {
         // --- Draw keys ---
         for &(hand, index, ring, section, center, ratio, action) in &key_data {
             let id = lumatone_key_id(hand, index, section);
-            let is_held = self.held_keys.contains(&id);
+            let is_held = self.held_keys.contains(&id) || self.kb_held_keys.contains(&id);
             let is_selected = self.edit_mode && match section {
                 Section::Main  => self.selected_key   == Some((hand, index)),
                 Section::Thumb => self.selected_thumb == Some((hand, index)),
@@ -663,8 +778,11 @@ impl CommaApp {
                             .desired_width(80.0)
                             .hint_text("n:d");
                         let resp = ui.add(te);
-                        // Auto-focus the text field when popup first opens.
-                        resp.request_focus();
+                        // Auto-focus the text field when popup first opens,
+                        // but not while waiting for a key bind (would swallow events).
+                        if !self.awaiting_keyboard_bind {
+                            resp.request_focus();
+                        }
 
                         ui.horizontal(|ui| {
                             if ui.button("Set").clicked() {
@@ -677,6 +795,25 @@ impl CommaApp {
 
                         if let Some(err) = &self.ratio_error {
                             ui.colored_label(Color32::from_rgb(220, 80, 80), err);
+                        }
+
+                        ui.separator();
+
+                        // Keyboard binding.
+                        let bound_key = self.lumatone.bound_key(sel_hand, sel_index, Section::Main);
+                        let binding_label = bound_key
+                            .map(|k| format!("Key: {:?}", k))
+                            .unwrap_or_else(|| "No key bound".to_string());
+                        ui.label(binding_label);
+
+                        if self.awaiting_keyboard_bind {
+                            ui.colored_label(
+                                Color32::from_rgb(255, 200, 60),
+                                "Press a key…  (Esc = cancel,  Del = clear)",
+                            );
+                            ctx.request_repaint();
+                        } else if ui.button("Bind key…").clicked() {
+                            self.awaiting_keyboard_bind = true;
                         }
                     });
 
@@ -762,6 +899,25 @@ impl CommaApp {
                                 clear_clicked = true;
                             }
                         });
+
+                        ui.separator();
+
+                        // Keyboard binding.
+                        let bound_key = self.lumatone.bound_key(sel_hand, sel_index, Section::Thumb);
+                        let binding_label = bound_key
+                            .map(|k| format!("Key: {:?}", k))
+                            .unwrap_or_else(|| "No key bound".to_string());
+                        ui.label(binding_label);
+
+                        if self.awaiting_keyboard_bind {
+                            ui.colored_label(
+                                Color32::from_rgb(255, 200, 60),
+                                "Press a key…  (Esc = cancel,  Del = clear)",
+                            );
+                            ctx.request_repaint();
+                        } else if ui.button("Bind key…").clicked() {
+                            self.awaiting_keyboard_bind = true;
+                        }
                     });
 
                 if set_clicked {
@@ -787,7 +943,7 @@ impl CommaApp {
             }
         }
 
-        if !self.held_keys.is_empty() {
+        if !self.held_keys.is_empty() || !self.kb_held_keys.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
     }

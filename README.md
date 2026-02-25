@@ -3,13 +3,17 @@
 A just intonation digital keyboard
 
 ## todo
+- update how holding a note(s) is calculated
 - display shows our assigned ratios
 - keyboard thing for testing, map keys to keyboard
 - wave form display
 - display 12tet relative notes on the grid
 - mutiple notes/harmonic
     - show lcd/mcd of frequencies/ratios being played
-
+- determine number of keys
+- what are the essential ratios to have?
+    - what ratios make the most sense harmonically
+    - what ratios get us the closes to the current 12edo
 
 ## Tech Stack
 - Rust with Cpal and Egui

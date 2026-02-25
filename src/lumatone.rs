@@ -1,7 +1,9 @@
+use std::collections::HashMap;
+
 use eframe::egui;
 
 /// Whether a key belongs to the main finger cluster or the thumb cluster.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
     Main,
     Thumb,
@@ -68,6 +70,109 @@ pub fn key_map_id(hand: u8, index: u8) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Keyboard binding helpers
+// ---------------------------------------------------------------------------
+
+/// Serialize an egui::Key to its serde string name (e.g. "A", "Space").
+pub fn key_to_str(k: egui::Key) -> String {
+    serde_json::to_string(&k)
+        .unwrap_or_default()
+        .trim_matches('"')
+        .to_owned()
+}
+
+/// Deserialize an egui::Key from its serde string name.
+pub fn key_from_str(s: &str) -> Option<egui::Key> {
+    serde_json::from_str(&format!("\"{}\"", s)).ok()
+}
+
+/// Encode a keyboard-map value as "hand:index:section".
+pub fn lumatone_kb_str(hand: u8, index: u8, section: Section) -> String {
+    let s = match section {
+        Section::Main => "main",
+        Section::Thumb => "thumb",
+    };
+    format!("{}:{}:{}", hand, index, s)
+}
+
+/// Parse a "hand:index:section" string back into its components.
+pub fn parse_lumatone_kb_str(s: &str) -> Option<(u8, u8, Section)> {
+    let parts: Vec<&str> = s.splitn(3, ':').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let hand = parts[0].parse::<u8>().ok()?;
+    let index = parts[1].parse::<u8>().ok()?;
+    let section = match parts[2] {
+        "main" => Section::Main,
+        "thumb" => Section::Thumb,
+        _ => return None,
+    };
+    Some((hand, index, section))
+}
+
+// ---------------------------------------------------------------------------
+// Default QWERTY keyboard mapping
+// ---------------------------------------------------------------------------
+
+/// Returns the default QWERTY keyboard map for the Lumatone layout.
+/// Maps physical keys to (hand, index, section) tuples.
+pub fn default_keyboard_map() -> HashMap<egui::Key, (u8, u8, Section)> {
+    use egui::Key::*;
+    let mut m = HashMap::new();
+
+    // Left hand — Main cluster (hand = 0)
+    m.insert(A,        (0,  0, Section::Main)); // center
+    m.insert(S,        (0,  1, Section::Main)); // ring1 E
+    m.insert(W,        (0,  2, Section::Main)); // ring1 NE
+    m.insert(Q,        (0,  3, Section::Main)); // ring1 NW
+    m.insert(Z,        (0,  4, Section::Main)); // ring1 W
+    m.insert(X,        (0,  5, Section::Main)); // ring1 SW
+    m.insert(D,        (0,  6, Section::Main)); // ring1 SE
+    m.insert(F,        (0,  7, Section::Main)); // ring2 E+E
+    m.insert(R,        (0,  8, Section::Main)); // ring2 E+NE
+    m.insert(Num4,     (0,  9, Section::Main)); // ring2 NE+NE
+    m.insert(Num3,     (0, 10, Section::Main)); // ring2 NE+NW
+    m.insert(Num2,     (0, 11, Section::Main)); // ring2 NW+NW
+    m.insert(Num1,     (0, 12, Section::Main)); // ring2 NW+W
+    m.insert(Backtick, (0, 13, Section::Main)); // ring2 W+W
+    m.insert(Tab,      (0, 14, Section::Main)); // ring2 W+SW
+    // index 15 (SW+SW) intentionally unbound
+    m.insert(V,        (0, 16, Section::Main)); // ring2 SW+SE
+    m.insert(C,        (0, 17, Section::Main)); // ring2 SE+SE
+    m.insert(E,        (0, 18, Section::Main)); // ring2 SE+E
+
+    // Right hand — Main cluster (hand = 1)
+    m.insert(L,            (1,  0, Section::Main)); // center
+    m.insert(Semicolon,    (1,  1, Section::Main)); // ring1 E
+    m.insert(P,            (1,  2, Section::Main)); // ring1 NE
+    m.insert(O,            (1,  3, Section::Main)); // ring1 NW
+    m.insert(K,            (1,  4, Section::Main)); // ring1 W
+    m.insert(Comma,        (1,  5, Section::Main)); // ring1 SW
+    m.insert(Period,       (1,  6, Section::Main)); // ring1 SE
+    m.insert(OpenBracket,  (1,  7, Section::Main)); // ring2 E+E
+    m.insert(CloseBracket, (1,  8, Section::Main)); // ring2 E+NE
+    m.insert(Num0,         (1,  9, Section::Main)); // ring2 NE+NE
+    m.insert(Num9,         (1, 10, Section::Main)); // ring2 NE+NW
+    m.insert(Num8,         (1, 11, Section::Main)); // ring2 NW+NW
+    m.insert(Num7,         (1, 12, Section::Main)); // ring2 NW+W
+    m.insert(Num6,         (1, 13, Section::Main)); // ring2 W+W
+    m.insert(J,            (1, 14, Section::Main)); // ring2 W+SW
+    // index 15 (SW+SW) intentionally unbound
+    m.insert(Slash,        (1, 16, Section::Main)); // ring2 SW+SE
+    m.insert(M,            (1, 17, Section::Main)); // ring2 SE+SE
+    m.insert(N,            (1, 18, Section::Main)); // ring2 SE+E
+
+    // Left thumb (hand = 0, Section::Thumb)
+    m.insert(Space, (0, 0, Section::Thumb)); // center thumb — good for melodic mode toggle
+
+    // Right thumb (hand = 1, Section::Thumb)
+    m.insert(Enter, (1, 0, Section::Thumb)); // center thumb
+
+    m
+}
+
+// ---------------------------------------------------------------------------
 // Axial offsets
 // ---------------------------------------------------------------------------
 
@@ -108,6 +213,8 @@ pub struct LumatoneLayout {
     pub keys: Vec<HexKey>,
     /// Center-to-vertex radius of each hexagon (pixels).
     pub hex_radius: f32,
+    /// Maps physical keyboard keys to Lumatone hex keys (hand, index, section).
+    pub keyboard_map: HashMap<egui::Key, (u8, u8, Section)>,
 }
 
 impl LumatoneLayout {
@@ -132,7 +239,7 @@ impl LumatoneLayout {
             }
         }
 
-        LumatoneLayout { keys, hex_radius }
+        LumatoneLayout { keys, hex_radius, keyboard_map: default_keyboard_map() }
     }
 
     pub fn update_centers(&mut self, panel_rect: egui::Rect) {
@@ -243,5 +350,12 @@ impl LumatoneLayout {
         self.keys.iter().rev().find(|k| {
             Self::point_in_hex(pos, k.center, self.hex_radius)
         })
+    }
+
+    /// Returns the physical keyboard key bound to the given hex key, if any.
+    pub fn bound_key(&self, hand: u8, index: u8, section: Section) -> Option<egui::Key> {
+        self.keyboard_map.iter()
+            .find(|(_, &(h, i, s))| h == hand && i == index && s == section)
+            .map(|(&k, _)| k)
     }
 }

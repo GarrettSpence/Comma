@@ -3,7 +3,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::lumatone::{key_map_id, LumatoneLayout, Section, ThumbAction};
+use crate::lumatone::{
+    default_keyboard_map, key_from_str, key_map_id, key_to_str, lumatone_kb_str,
+    parse_lumatone_kb_str, LumatoneLayout, Section, ThumbAction,
+};
 
 fn map_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -19,6 +22,9 @@ fn map_path() -> Option<PathBuf> {
 struct SaveFile {
     ratios: HashMap<String, (u32, u32)>,
     thumb_actions: HashMap<String, String>,
+    /// Physical-key → "hand:index:section" mappings. Missing = use defaults.
+    #[serde(default)]
+    keyboard_map: HashMap<String, String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -33,12 +39,18 @@ pub fn load(layout: &mut LumatoneLayout) {
     if let Ok(file) = serde_json::from_slice::<SaveFile>(&bytes) {
         apply_ratios(layout, &file.ratios);
         apply_actions(layout, &file.thumb_actions);
+        if file.keyboard_map.is_empty() {
+            layout.keyboard_map = default_keyboard_map();
+        } else {
+            apply_keyboard_map(layout, &file.keyboard_map);
+        }
         return;
     }
 
     // Migration: old format was a flat HashMap<String, (u32, u32)>.
     if let Ok(old) = serde_json::from_slice::<HashMap<String, (u32, u32)>>(&bytes) {
         apply_ratios(layout, &old);
+        // keyboard_map already set to defaults in LumatoneLayout::new
     }
 }
 
@@ -59,7 +71,15 @@ pub fn save(layout: &LumatoneLayout) {
         .filter_map(|k| k.action.map(|a| (key_map_id(k.hand, k.index), a.to_str().to_owned())))
         .collect();
 
-    let file = SaveFile { ratios, thumb_actions };
+    let keyboard_map: HashMap<String, String> = layout
+        .keyboard_map
+        .iter()
+        .map(|(&k, &(hand, index, section))| {
+            (key_to_str(k), lumatone_kb_str(hand, index, section))
+        })
+        .collect();
+
+    let file = SaveFile { ratios, thumb_actions, keyboard_map };
     if let Ok(json) = serde_json::to_string_pretty(&file) {
         let _ = std::fs::write(&path, json);
     }
@@ -80,5 +100,17 @@ fn apply_actions(layout: &mut LumatoneLayout, map: &HashMap<String, String>) {
         key.action = map
             .get(&key_map_id(key.hand, key.index))
             .and_then(|s| ThumbAction::from_str(s));
+    }
+}
+
+fn apply_keyboard_map(layout: &mut LumatoneLayout, map: &HashMap<String, String>) {
+    layout.keyboard_map.clear();
+    for (key_name, luma_str) in map {
+        if let (Some(k), Some(triple)) = (
+            key_from_str(key_name),
+            parse_lumatone_kb_str(luma_str),
+        ) {
+            layout.keyboard_map.insert(k, triple);
+        }
     }
 }
