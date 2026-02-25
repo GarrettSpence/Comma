@@ -11,6 +11,16 @@ pub struct HexKey {
     pub ring: u8,
     /// Center pixel position. Updated each frame.
     pub center: egui::Pos2,
+    /// User-assigned ratio (numerator, denominator), e.g. Some((3, 2)) for 3:2.
+    pub ratio: Option<(u32, u32)>,
+}
+
+/// Serialisable key map — "hand:index" → (numerator, denominator).
+pub type KeyMap = std::collections::HashMap<String, (u32, u32)>;
+
+/// Encode a key's identity as a map key string.
+pub fn key_map_id(hand: u8, index: u8) -> String {
+    format!("{}:{}", hand, index)
 }
 
 /// Hex grid offsets in standard flat-top axial coordinates (q, r).
@@ -66,13 +76,13 @@ impl LumatoneLayout {
 
         for hand in 0u8..2 {
             for (idx, &_) in RING0.iter().enumerate() {
-                keys.push(HexKey { hand, index: idx as u8, ring: 0, center: egui::Pos2::ZERO });
+                keys.push(HexKey { hand, index: idx as u8, ring: 0, center: egui::Pos2::ZERO, ratio: None });
             }
             for (idx, &_) in RING1.iter().enumerate() {
-                keys.push(HexKey { hand, index: 1 + idx as u8, ring: 1, center: egui::Pos2::ZERO });
+                keys.push(HexKey { hand, index: 1 + idx as u8, ring: 1, center: egui::Pos2::ZERO, ratio: None });
             }
             for (idx, &_) in RING2.iter().enumerate() {
-                keys.push(HexKey { hand, index: 7 + idx as u8, ring: 2, center: egui::Pos2::ZERO });
+                keys.push(HexKey { hand, index: 7 + idx as u8, ring: 2, center: egui::Pos2::ZERO, ratio: None });
             }
         }
 

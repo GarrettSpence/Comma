@@ -751,6 +751,8 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "eframe",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

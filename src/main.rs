@@ -1,5 +1,6 @@
 mod app;
 mod audio;
+mod config;
 mod keyboard;
 mod lumatone;
 
