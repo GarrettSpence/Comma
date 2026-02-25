@@ -7,6 +7,36 @@ pub enum Section {
     Thumb,
 }
 
+/// Actions that can be assigned to thumb keys.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ThumbAction {
+    MelodicModeToggle,
+}
+
+impl ThumbAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            ThumbAction::MelodicModeToggle => "Melodic mode toggle",
+        }
+    }
+
+    /// Round-trip to/from a stable string for JSON persistence.
+    pub fn to_str(self) -> &'static str {
+        match self {
+            ThumbAction::MelodicModeToggle => "MelodicModeToggle",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<ThumbAction> {
+        match s {
+            "MelodicModeToggle" => Some(ThumbAction::MelodicModeToggle),
+            _ => None,
+        }
+    }
+}
+
+pub const ALL_THUMB_ACTIONS: &[ThumbAction] = &[ThumbAction::MelodicModeToggle];
+
 /// A single hex key in the Lumatone-style dual-hand layout.
 #[derive(Clone)]
 pub struct HexKey {
@@ -24,8 +54,11 @@ pub struct HexKey {
     pub center: egui::Pos2,
     /// User-assigned ratio (numerator, denominator). Never set for thumb keys.
     pub ratio: Option<(u32, u32)>,
+    /// User-assigned action. Only meaningful for Section::Thumb keys.
+    pub action: Option<ThumbAction>,
 }
 
+#[allow(dead_code)]
 /// Serialisable key map — "hand:index" → (numerator, denominator).
 pub type KeyMap = std::collections::HashMap<String, (u32, u32)>;
 
@@ -84,18 +117,18 @@ impl LumatoneLayout {
 
         for hand in 0u8..2 {
             // --- Main cluster (19 keys) ---
-            keys.push(HexKey { hand, index: 0, ring: 0, section: Section::Main, center: egui::Pos2::ZERO, ratio: None });
+            keys.push(HexKey { hand, index: 0, ring: 0, section: Section::Main, center: egui::Pos2::ZERO, ratio: None, action: None });
             for (idx, &_) in RING1.iter().enumerate() {
-                keys.push(HexKey { hand, index: 1 + idx as u8, ring: 1, section: Section::Main, center: egui::Pos2::ZERO, ratio: None });
+                keys.push(HexKey { hand, index: 1 + idx as u8, ring: 1, section: Section::Main, center: egui::Pos2::ZERO, ratio: None, action: None });
             }
             for (idx, &_) in RING2.iter().enumerate() {
-                keys.push(HexKey { hand, index: 7 + idx as u8, ring: 2, section: Section::Main, center: egui::Pos2::ZERO, ratio: None });
+                keys.push(HexKey { hand, index: 7 + idx as u8, ring: 2, section: Section::Main, center: egui::Pos2::ZERO, ratio: None, action: None });
             }
 
             // --- Thumb cluster (7 keys: center + ring 1) ---
-            keys.push(HexKey { hand, index: 0, ring: 0, section: Section::Thumb, center: egui::Pos2::ZERO, ratio: None });
+            keys.push(HexKey { hand, index: 0, ring: 0, section: Section::Thumb, center: egui::Pos2::ZERO, ratio: None, action: None });
             for (idx, &_) in RING1.iter().enumerate() {
-                keys.push(HexKey { hand, index: 1 + idx as u8, ring: 1, section: Section::Thumb, center: egui::Pos2::ZERO, ratio: None });
+                keys.push(HexKey { hand, index: 1 + idx as u8, ring: 1, section: Section::Thumb, center: egui::Pos2::ZERO, ratio: None, action: None });
             }
         }
 

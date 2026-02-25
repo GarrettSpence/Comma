@@ -2,6 +2,10 @@
 
 A just intonation digital keyboard
 
+## todo
+- display shows our assigned ratios
+- keyboard thing for testing, map keys to keyboard
+
 ## Tech Stack
 - Rust with Cpal and Egui
 - eframe

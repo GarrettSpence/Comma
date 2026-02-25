@@ -6,7 +6,7 @@ use eframe::egui::{Color32, FontId, Pos2, Shape, Stroke};
 
 use crate::audio::AudioEngine;
 use crate::keyboard::KeyboardLayout;
-use crate::lumatone::{LumatoneLayout, Section};
+use crate::lumatone::{LumatoneLayout, Section, ThumbAction, ALL_THUMB_ACTIONS};
 
 /// Which keyboard layout is displayed in the bottom panel.
 #[derive(Clone, Copy, PartialEq)]
@@ -28,12 +28,21 @@ pub struct CommaApp {
     current_freq: Option<f32>,
     /// Whether the Lumatone layout is in key-mapping edit mode.
     edit_mode: bool,
-    /// The (hand, index) of the key selected for editing.
+    /// The (hand, index) of the Main key selected for ratio editing.
     selected_key: Option<(u8, u8)>,
     /// Text buffer for the ratio input field (e.g. "3:2").
     ratio_input: String,
     /// Validation error shown below the input field.
     ratio_error: Option<String>,
+    /// The (hand, index) of the Thumb key selected for action editing.
+    selected_thumb: Option<(u8, u8)>,
+    /// Index into ALL_THUMB_ACTIONS for the combo box selection (None = unassigned).
+    thumb_action_selection: Option<usize>,
+    /// Whether melodic mode is active (false = harmonic).
+    melodic_mode: bool,
+    /// The current fundamental frequency in Hz. Fixed at 440 in harmonic mode;
+    /// updated to the last played note in melodic mode.
+    fundamental_hz: f32,
 }
 
 impl CommaApp {
@@ -53,6 +62,10 @@ impl CommaApp {
             selected_key: None,
             ratio_input: String::new(),
             ratio_error: None,
+            selected_thumb: None,
+            thumb_action_selection: None,
+            melodic_mode: false,
+            fundamental_hz: 440.0,
         }
     }
 }
@@ -68,10 +81,12 @@ impl eframe::App for CommaApp {
         let selected_key = &mut self.selected_key;
         let ratio_input = &mut self.ratio_input;
         let ratio_error = &mut self.ratio_error;
+        let selected_thumb = &mut self.selected_thumb;
+        let melodic_mode = self.melodic_mode;
         egui::TopBottomPanel::top("timeline_panel")
             .exact_height(half_height)
             .show(ctx, |ui| {
-                render_timeline(ui, current_freq, mode, edit_mode, selected_key, ratio_input, ratio_error);
+                render_timeline(ui, current_freq, mode, edit_mode, selected_key, ratio_input, ratio_error, selected_thumb, melodic_mode);
             });
 
         // Bottom half — the active keyboard layout.
@@ -94,6 +109,8 @@ fn render_timeline(
     selected_key: &mut Option<(u8, u8)>,
     ratio_input: &mut String,
     ratio_error: &mut Option<String>,
+    selected_thumb: &mut Option<(u8, u8)>,
+    melodic_mode: bool,
 ) {
     let rect = ui.available_rect_before_wrap();
 
@@ -128,6 +145,7 @@ fn render_timeline(
         *selected_key = None;
         ratio_input.clear();
         *ratio_error = None;
+        *selected_thumb = None;
     }
 
     // --- Edit keys button (only shown in Lumatone mode, to its left) ---
@@ -153,11 +171,28 @@ fn render_timeline(
             *selected_key = None;
             ratio_input.clear();
             *ratio_error = None;
+            *selected_thumb = None;
         }
     }
 
     // Fresh painter for frequency markers.
     let painter = ui.painter();
+
+    // --- Melodic mode indicator (bottom-left of timeline panel) ---
+    if *mode == LayoutMode::Lumatone {
+        let (indicator, color) = if melodic_mode {
+            ("● Melodic", Color32::from_rgb(255, 180, 60))
+        } else {
+            ("○ Harmonic", Color32::from_rgb(120, 140, 180))
+        };
+        painter.text(
+            egui::pos2(rect.left() + 10.0, rect.bottom() - 14.0),
+            egui::Align2::LEFT_BOTTOM,
+            indicator,
+            FontId::proportional(12.0),
+            color,
+        );
+    }
 
     // --- Frequency visualizer ---
     let Some(hz) = freq else {
@@ -340,34 +375,63 @@ impl CommaApp {
         let pointer_over_ui = ctx.is_pointer_over_area();
 
         if self.edit_mode {
-            // In edit mode: clicking a Main key selects it; thumb keys are ignored.
+            // In edit mode: clicking a Main key opens ratio editor,
+            // clicking a Thumb key opens action editor.
             if btn_pressed && !pointer_over_ui {
                 if let Some(pos) = mouse_pos {
                     if let Some(k) = self.lumatone.key_at(pos) {
-                        if k.section == Section::Main {
-                            let new_sel = (k.hand, k.index);
-                            self.ratio_input = k.ratio
-                                .map(|(n, d)| format!("{}:{}", n, d))
-                                .unwrap_or_default();
-                            self.ratio_error = None;
-                            self.selected_key = Some(new_sel);
+                        match k.section {
+                            Section::Main => {
+                                self.ratio_input = k.ratio
+                                    .map(|(n, d)| format!("{}:{}", n, d))
+                                    .unwrap_or_default();
+                                self.ratio_error = None;
+                                self.selected_key = Some((k.hand, k.index));
+                                self.selected_thumb = None;
+                            }
+                            Section::Thumb => {
+                                self.thumb_action_selection = k.action
+                                    .and_then(|a| ALL_THUMB_ACTIONS.iter().position(|&x| x == a));
+                                self.selected_thumb = Some((k.hand, k.index));
+                                self.selected_key = None;
+                                self.ratio_input.clear();
+                                self.ratio_error = None;
+                            }
                         }
                     }
                 }
             }
         } else {
-            // Normal play mode. Thumb keys are silent for now (no action assigned yet).
+            // Normal play mode.
             if btn_pressed && !pointer_over_ui {
                 if let Some(pos) = mouse_pos {
                     if let Some(k) = self.lumatone.key_at(pos) {
-                        if k.section == Section::Main {
-                            let freq = key_frequency(k.ring, k.ratio);
-                            if let Some(freq) = freq {
-                                let id = lumatone_key_id(k.hand, k.index, k.section);
-                                self.audio.start_note(id, freq);
-                                self.held_keys.insert(id);
-                                self.pressed_key_id = Some(id);
-                                self.current_freq = Some(freq);
+                        match k.section {
+                            Section::Main => {
+                                let freq = key_frequency(k.ring, k.ratio, self.fundamental_hz);
+                                if let Some(freq) = freq {
+                                    let id = lumatone_key_id(k.hand, k.index, k.section);
+                                    self.audio.start_note(id, freq);
+                                    self.held_keys.insert(id);
+                                    self.pressed_key_id = Some(id);
+                                    self.current_freq = Some(freq);
+                                    // In melodic mode, the played frequency becomes the new fundamental.
+                                    if self.melodic_mode {
+                                        self.fundamental_hz = freq;
+                                    }
+                                }
+                            }
+                            Section::Thumb => {
+                                if let Some(action) = k.action {
+                                    match action {
+                                        ThumbAction::MelodicModeToggle => {
+                                            self.melodic_mode = !self.melodic_mode;
+                                            if !self.melodic_mode {
+                                                self.fundamental_hz = 440.0;
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -419,18 +483,19 @@ impl CommaApp {
             Color32::from_rgb(140, 160, 200),
         );
 
-        // Collect key data before borrowing self mutably for the popup.
-        let key_data: Vec<(u8, u8, u8, Section, Pos2, Option<(u32, u32)>)> = self.lumatone.keys.iter()
-            .map(|k| (k.hand, k.index, k.ring, k.section, k.center, k.ratio))
+        // Collect key data before borrowing self mutably for the popups.
+        let key_data: Vec<(u8, u8, u8, Section, Pos2, Option<(u32, u32)>, Option<ThumbAction>)> = self.lumatone.keys.iter()
+            .map(|k| (k.hand, k.index, k.ring, k.section, k.center, k.ratio, k.action))
             .collect();
 
         // --- Draw keys ---
-        for &(hand, index, ring, section, center, ratio) in &key_data {
+        for &(hand, index, ring, section, center, ratio, action) in &key_data {
             let id = lumatone_key_id(hand, index, section);
             let is_held = self.held_keys.contains(&id);
-            let is_selected = self.edit_mode
-                && section == Section::Main
-                && self.selected_key == Some((hand, index));
+            let is_selected = self.edit_mode && match section {
+                Section::Main  => self.selected_key   == Some((hand, index)),
+                Section::Thumb => self.selected_thumb == Some((hand, index)),
+            };
 
             let fill = if is_selected {
                 Color32::from_rgb(200, 150, 40)
@@ -469,21 +534,17 @@ impl CommaApp {
                 Stroke::new(if is_selected { 2.5 } else { 1.5 }, stroke_color),
             ));
 
-            // Label: ratio string for main keys if assigned, ring symbol otherwise.
-            // Thumb keys always show their ring symbol (no ratio assignment).
-            let label = match (section, ratio) {
-                (Section::Main, Some((n, d))) => format!("{}:{}", n, d),
-                _ => match ring {
-                    0 => "●".to_string(),
-                    1 => "○".to_string(),
-                    _ => "·".to_string(),
+            // Label: ratio for main keys, action name for thumb keys, ring symbol if unassigned.
+            let ring_symbol = match ring { 0 => "●", 1 => "○", _ => "·" };
+            let (label, font_size) = match section {
+                Section::Main => match ratio {
+                    Some((n, d)) => (format!("{}:{}", n, d), r * 0.32),
+                    None         => (ring_symbol.to_string(), r * 0.38),
                 },
-            };
-
-            let font_size = if matches!(section, Section::Main) && ratio.is_some() {
-                r * 0.32
-            } else {
-                r * 0.38
+                Section::Thumb => match action {
+                    Some(a) => (a.label().to_string(), r * 0.22),
+                    None    => (ring_symbol.to_string(), r * 0.38),
+                },
             };
             painter.text(
                 center,
@@ -499,8 +560,8 @@ impl CommaApp {
             if let Some((sel_hand, sel_index)) = self.selected_key {
                 // Find the selected Main key's center for popup placement.
                 let sel_center = key_data.iter()
-                    .find(|&&(h, i, _, s, _, _)| h == sel_hand && i == sel_index && s == Section::Main)
-                    .map(|&(_, _, _, _, c, _)| c);
+                    .find(|&&(h, i, _, s, _, _, _)| h == sel_hand && i == sel_index && s == Section::Main)
+                    .map(|&(_, _, _, _, c, _, _)| c);
 
                 let hand_name = if sel_hand == 0 { "Left" } else { "Right" };
                 let win_title = format!("Key — {} Hand · #{}", hand_name, sel_index);
@@ -568,6 +629,83 @@ impl CommaApp {
                     crate::config::save(&self.lumatone);
                 }
             }
+
+            // --- Thumb edit popup ---
+            if let Some((sel_hand, sel_index)) = self.selected_thumb {
+                let sel_center = key_data.iter()
+                    .find(|&&(h, i, _, s, _, _, _)| h == sel_hand && i == sel_index && s == Section::Thumb)
+                    .map(|&(_, _, _, _, c, _, _)| c);
+
+                let hand_name = if sel_hand == 0 { "Left" } else { "Right" };
+                let win_title = format!("Thumb — {} · #{}", hand_name, sel_index);
+
+                let anchor_x = sel_center.map(|c| c.x + r * 2.0).unwrap_or(panel_rect.center().x + 40.0);
+                let anchor_y = sel_center.map(|c| c.y).unwrap_or(panel_rect.center().y);
+
+                let mut set_clicked = false;
+                let mut clear_clicked = false;
+
+                egui::Window::new(&win_title)
+                    .id(egui::Id::new("thumb_edit_popup"))
+                    .fixed_pos(egui::pos2(anchor_x, anchor_y))
+                    .collapsible(false)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        ui.label("Assign action:");
+
+                        let current_label = self.thumb_action_selection
+                            .map(|i| ALL_THUMB_ACTIONS[i].label())
+                            .unwrap_or("None (unassigned)");
+
+                        egui::ComboBox::from_id_salt("thumb_action_combo")
+                            .selected_text(current_label)
+                            .show_ui(ui, |ui| {
+                                if ui.selectable_value(
+                                    &mut self.thumb_action_selection,
+                                    None,
+                                    "None (unassigned)",
+                                ).clicked() {}
+
+                                for (i, action) in ALL_THUMB_ACTIONS.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut self.thumb_action_selection,
+                                        Some(i),
+                                        action.label(),
+                                    );
+                                }
+                            });
+
+                        ui.horizontal(|ui| {
+                            if ui.button("Set").clicked() {
+                                set_clicked = true;
+                            }
+                            if ui.button("Clear").clicked() {
+                                clear_clicked = true;
+                            }
+                        });
+                    });
+
+                if set_clicked {
+                    let new_action = self.thumb_action_selection
+                        .map(|i| ALL_THUMB_ACTIONS[i]);
+                    if let Some(k) = self.lumatone.keys.iter_mut()
+                        .find(|k| k.section == Section::Thumb && k.hand == sel_hand && k.index == sel_index)
+                    {
+                        k.action = new_action;
+                    }
+                    crate::config::save(&self.lumatone);
+                }
+
+                if clear_clicked {
+                    if let Some(k) = self.lumatone.keys.iter_mut()
+                        .find(|k| k.section == Section::Thumb && k.hand == sel_hand && k.index == sel_index)
+                    {
+                        k.action = None;
+                    }
+                    self.thumb_action_selection = None;
+                    crate::config::save(&self.lumatone);
+                }
+            }
         }
 
         if !self.held_keys.is_empty() {
@@ -586,15 +724,14 @@ fn lumatone_key_id(hand: u8, index: u8, section: Section) -> u64 {
     0x8000_0000_u64 | section_bit | ((hand as u64) << 8) | index as u64
 }
 
-/// Compute the frequency for a Lumatone key.
-/// Center keys (ring 0) always play the fundamental (440 Hz).
-/// Other keys play if they have an assigned ratio: freq = 440 * n / d.
-/// Returns None if the key has no ratio and is not the center.
-fn key_frequency(ring: u8, ratio: Option<(u32, u32)>) -> Option<f32> {
+/// Compute the frequency for a Lumatone key relative to the current fundamental.
+/// Center keys (ring 0) always play the fundamental.
+/// Other keys play their assigned ratio × fundamental; unassigned keys are silent.
+fn key_frequency(ring: u8, ratio: Option<(u32, u32)>, fundamental: f32) -> Option<f32> {
     if ring == 0 {
-        return Some(440.0);
+        return Some(fundamental);
     }
-    ratio.map(|(n, d)| 440.0 * n as f32 / d as f32)
+    ratio.map(|(n, d)| fundamental * n as f32 / d as f32)
 }
 
 /// Parse a ratio string like "3:2" into (numerator, denominator).
