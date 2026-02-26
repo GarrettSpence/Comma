@@ -3,9 +3,6 @@
 A just intonation digital keyboard
 
 ## todo
-- update how holding a note(s) is calculated
-- wave form display
-    - fix with better periodization
 - display 12tet relative notes on the grid
 - mutiple notes/harmonic
     - show lcd/mcd of frequencies/ratios being played

@@ -399,10 +399,10 @@ fn render_timeline(
         vec![hz]
     };
 
-    // Time window: two periods of the fundamental (440 Hz reference for display stability).
-    // We use the fundamental hz for the window so the 1:1 wave always shows cleanly.
-    let display_period = 1.0 / hz;
-    let t_total = display_period * 2.0;
+    // Fixed time window of ~20ms — an oscilloscope-style time base.
+    // This way 440 Hz shows ~8.8 cycles, 880 Hz shows ~17.6, and the composite
+    // of two frequencies looks correct relative to each other.
+    let t_total = 0.020_f32;
 
     let points: Vec<Pos2> = (0..num_points).map(|i| {
         let t = i as f32 / (num_points - 1) as f32 * t_total;
