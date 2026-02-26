@@ -22,6 +22,14 @@ pub enum TimelineScale {
     Logarithmic,
 }
 
+/// Which EDO grid to overlay on the timeline marker area.
+#[derive(Clone, Copy, PartialEq)]
+pub enum EdoOverlay {
+    None,
+    Edo12,
+    Edo31,
+}
+
 pub struct CommaApp {
     pub layout: KeyboardLayout,
     pub lumatone: LumatoneLayout,
@@ -52,6 +60,8 @@ pub struct CommaApp {
     fundamental_hz: f32,
     /// How the frequency axis is scaled in the timeline panel.
     timeline_scale: TimelineScale,
+    /// Which EDO grid to overlay on the timeline marker area.
+    edo_overlay: EdoOverlay,
     /// True while waiting for the user to press a physical key to bind to the
     /// currently selected hex key in edit mode.
     awaiting_keyboard_bind: bool,
@@ -84,6 +94,7 @@ impl CommaApp {
             melodic_mode: false,
             fundamental_hz: 440.0,
             timeline_scale: TimelineScale::Logarithmic,
+            edo_overlay: EdoOverlay::None,
             awaiting_keyboard_bind: false,
             kb_held_keys: HashSet::new(),
             active_freqs: HashMap::new(),
@@ -105,6 +116,7 @@ impl eframe::App for CommaApp {
         let selected_thumb = &mut self.selected_thumb;
         let melodic_mode = self.melodic_mode;
         let timeline_scale = &mut self.timeline_scale;
+        let edo_overlay = &mut self.edo_overlay;
         // Collect unique user-assigned ratios from all Main keys.
         let mut assigned_ratios: Vec<(u32, u32)> = self.lumatone.keys.iter()
             .filter(|k| k.section == crate::lumatone::Section::Main)
@@ -122,7 +134,7 @@ impl eframe::App for CommaApp {
         egui::TopBottomPanel::top("timeline_panel")
             .exact_height(half_height)
             .show(ctx, |ui| {
-                render_timeline(ui, current_freq, &assigned_ratios, &active_freq_list, timeline_scale, mode, edit_mode, selected_key, ratio_input, ratio_error, selected_thumb, melodic_mode);
+                render_timeline(ui, current_freq, &assigned_ratios, &active_freq_list, timeline_scale, edo_overlay, mode, edit_mode, selected_key, ratio_input, ratio_error, selected_thumb, melodic_mode);
             });
 
         // Bottom half — the active keyboard layout.
@@ -143,6 +155,7 @@ fn render_timeline(
     assigned_ratios: &[(u32, u32)],
     active_freqs: &[f32],
     timeline_scale: &mut TimelineScale,
+    edo_overlay: &mut EdoOverlay,
     mode: &mut LayoutMode,
     edit_mode: &mut bool,
     selected_key: &mut Option<(u8, u8)>,
@@ -196,13 +209,14 @@ fn render_timeline(
     }
 
     // --- Timeline scale cycle button (always visible, left of layout button) ---
+    let scale_right = btn_pos.x;
     {
         let scale_label = match *timeline_scale {
             TimelineScale::Linear      => "Scale: Linear",
             TimelineScale::Logarithmic => "Scale: Log",
         };
         let scale_size = egui::vec2(90.0, 26.0);
-        let scale_pos = egui::pos2(btn_pos.x - scale_size.x - 8.0, rect.top() + 10.0);
+        let scale_pos = egui::pos2(scale_right - scale_size.x - 8.0, rect.top() + 10.0);
         let scale_rect = egui::Rect::from_min_size(scale_pos, scale_size);
         if ui.put(
             scale_rect,
@@ -213,6 +227,31 @@ fn render_timeline(
             *timeline_scale = match *timeline_scale {
                 TimelineScale::Linear      => TimelineScale::Logarithmic,
                 TimelineScale::Logarithmic => TimelineScale::Linear,
+            };
+        }
+    }
+
+    // --- EDO overlay cycle button (left of scale button) ---
+    {
+        let edo_label = match *edo_overlay {
+            EdoOverlay::None  => "EDO: Off",
+            EdoOverlay::Edo12 => "EDO: 12",
+            EdoOverlay::Edo31 => "EDO: 31",
+        };
+        let edo_size = egui::vec2(80.0, 26.0);
+        let edo_pos = egui::pos2(scale_right - 90.0 - 8.0 - edo_size.x - 8.0, rect.top() + 10.0);
+        let edo_rect = egui::Rect::from_min_size(edo_pos, edo_size);
+        let edo_active = *edo_overlay != EdoOverlay::None;
+        if ui.put(
+            edo_rect,
+            egui::Button::new(egui::RichText::new(edo_label).size(12.0))
+                .fill(if edo_active { Color32::from_rgb(35, 35, 55) } else { Color32::from_rgb(25, 25, 35) })
+                .stroke(Stroke::new(1.0, if edo_active { Color32::from_rgb(140, 140, 200) } else { Color32::from_rgb(70, 70, 100) })),
+        ).clicked() {
+            *edo_overlay = match *edo_overlay {
+                EdoOverlay::None  => EdoOverlay::Edo12,
+                EdoOverlay::Edo12 => EdoOverlay::Edo31,
+                EdoOverlay::Edo31 => EdoOverlay::None,
             };
         }
     }
@@ -311,11 +350,6 @@ fn render_timeline(
         }
     }
 
-    let line_top    = rect.top() + 4.0;
-    let line_bottom = marker_bottom - 4.0;
-    let label_y     = rect.top() + 10.0;
-    let ratio_y     = rect.top() + 28.0;
-
     // Inset the usable drawing area so the edge labels stay readable.
     let pad = 36.0_f32;
     let draw_left  = rect.left()  + pad;
@@ -335,38 +369,264 @@ fn render_timeline(
         }
     };
 
-    for m in &markers {
-        let t = freq_to_t(m.frequency);
-        let x = draw_left + draw_width * t;
+    // --- Vertical layout of marker area ---
+    // Piano keys sit at the bottom of the marker area; labels stagger above.
+    let piano_height = 58.0_f32;
+    let piano_bottom = marker_bottom - 4.0;
+    let piano_top    = piano_bottom - piano_height;
+    // Two label rows above the piano, each row = ratio (13px) + hz (11px) + gap.
+    let row_height   = 30.0_f32;
+    let row_a_y      = piano_top - row_height * 2.0 - 4.0; // higher row
+    let row_b_y      = piano_top - row_height - 4.0;        // lower row
 
-        // Edge anchors: align text to their respective edge so it stays fully visible.
-        let text_align = if t <= 0.0 {
+    // --- EDO piano background ---
+    // Note names in chromatic order starting from C (semitone 0 = C).
+    // A4 = 440 Hz = MIDI note 69, which is semitone offset 9 from C in its octave.
+    // We compute each key's absolute frequency from A=440: f = 440 * 2^((n - 69) / 12)
+    // where n is the MIDI note number. This anchors the piano to real pitch space so
+    // the displayed note names are always correct regardless of what note is playing.
+    const NOTE_NAMES: [&str; 12] = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
+    // semitone_in_octave: 0=C, 1=C#, 2=D, ..., 11=B
+    // White key semitones within an octave.
+    const WHITE_SEMITONES: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
+    // Black key semitones within an octave.
+    const BLACK_SEMITONES: [i32; 5] = [1, 3, 6, 8, 10];
+
+    // Helper: absolute frequency for MIDI note number n (A4=69 → 440 Hz).
+    let midi_to_freq = |n: i32| -> f32 { 440.0 * 2.0_f32.powf((n - 69) as f32 / 12.0) };
+
+    // Find the MIDI note number of the note closest to hz (the played fundamental).
+    // This centers the display so the played note is always at 1:1.
+    let center_midi = (69.0 + 12.0 * (hz / 440.0_f32).log2()).round() as i32;
+
+    match *edo_overlay {
+        EdoOverlay::None => {}
+
+        EdoOverlay::Edo12 => {
+            // Each key (white or black) is centered on its own frequency.
+            // Its left edge is the log-midpoint between it and the semitone below (n-0.5),
+            // its right edge is the log-midpoint between it and the semitone above (n+0.5).
+            // On the log scale, the midpoint between note n and n+1 is at offset +0.5,
+            // i.e. f = 440 * 2^((n - 69 + 0.5) / 12).  This means every semitone owns
+            // an equal-width band centered on its frequency — white and black alike.
+            // White keys are drawn full height, black keys shorter on top.
+            let scan_lo = center_midi - 14;
+            let scan_hi = center_midi + 14;
+
+            // x position of the center of any semitone, and the ±0.5-semitone boundaries
+            // used by black keys.
+            let key_center_x   = |n: i32| draw_left + draw_width * freq_to_t(midi_to_freq(n));
+            let black_left_x   = |n: i32| draw_left + draw_width * freq_to_t(midi_to_freq(n) * 2.0_f32.powf(-0.5 / 12.0));
+            let black_right_x  = |n: i32| draw_left + draw_width * freq_to_t(midi_to_freq(n) * 2.0_f32.powf( 0.5 / 12.0));
+
+            // White key boundaries extend to the midpoint between the white note and its
+            // neighboring *white* notes (skipping any accidental in between).
+            // e.g. A (midi n): lower white neighbor is G (n-2), upper is B (n+2)
+            //      E (midi n): lower white neighbor is D (n-2), upper is F (n+1)
+            // The midpoint on the log scale between note n and note m is at offset (m-n)/2
+            // semitones from n, i.e. f_n * 2^((m-n)/2 / 12).
+            let prev_white = |n: i32| -> i32 {
+                let mut m = n - 1;
+                while !WHITE_SEMITONES.contains(&(m.rem_euclid(12) as i32)) { m -= 1; }
+                m
+            };
+            let next_white = |n: i32| -> i32 {
+                let mut m = n + 1;
+                while !WHITE_SEMITONES.contains(&(m.rem_euclid(12) as i32)) { m += 1; }
+                m
+            };
+            let white_left_x = |n: i32| -> f32 {
+                let pw = prev_white(n);
+                // midpoint between prev white and this white
+                let offset = (n - pw) as f32 / 2.0;
+                draw_left + draw_width * freq_to_t(midi_to_freq(n) * 2.0_f32.powf(-offset / 12.0))
+            };
+            let white_right_x = |n: i32| -> f32 {
+                let nw = next_white(n);
+                let offset = (nw - n) as f32 / 2.0;
+                draw_left + draw_width * freq_to_t(midi_to_freq(n) * 2.0_f32.powf(offset / 12.0))
+            };
+
+            // --- White keys first (full height) ---
+            for n in scan_lo..=scan_hi {
+                let semitone = n.rem_euclid(12) as usize;
+                if !WHITE_SEMITONES.contains(&(semitone as i32)) {
+                    continue;
+                }
+                let f_key = midi_to_freq(n);
+                if f_key < min_freq || f_key > max_freq {
+                    continue;
+                }
+                let x_left  = white_left_x(n).max(draw_left);
+                let x_right = white_right_x(n).min(draw_left + draw_width);
+                let key_rect = egui::Rect::from_min_max(
+                    Pos2::new(x_left, piano_top),
+                    Pos2::new(x_right - 1.0, piano_bottom),
+                );
+                painter.rect_filled(key_rect, 1.0, Color32::from_rgb(210, 210, 200));
+                painter.rect_stroke(key_rect, 1.0, Stroke::new(0.5, Color32::from_rgb(140, 140, 130)));
+                // Note name label centered on the key's frequency (not the band midpoint).
+                let label_x = key_center_x(n).clamp(x_left + 2.0, x_right - 2.0);
+                painter.text(
+                    Pos2::new(label_x, piano_bottom - 5.0),
+                    egui::Align2::CENTER_BOTTOM,
+                    NOTE_NAMES[semitone],
+                    FontId::proportional(9.0),
+                    Color32::from_rgb(60, 60, 60),
+                );
+            }
+
+            // --- Black keys on top (62% height) ---
+            let black_h = piano_height * 0.62;
+            for n in scan_lo..=scan_hi {
+                let semitone = n.rem_euclid(12) as usize;
+                if !BLACK_SEMITONES.contains(&(semitone as i32)) {
+                    continue;
+                }
+                let f_key = midi_to_freq(n);
+                if f_key < min_freq || f_key > max_freq {
+                    continue;
+                }
+                let x_left   = black_left_x(n).max(draw_left);
+                let x_right  = black_right_x(n).min(draw_left + draw_width);
+                let x_center = key_center_x(n);
+                let key_rect = egui::Rect::from_min_max(
+                    Pos2::new(x_left, piano_top),
+                    Pos2::new(x_right, piano_top + black_h),
+                );
+                painter.rect_filled(key_rect, 1.0, Color32::from_rgb(28, 28, 28));
+                painter.rect_stroke(key_rect, 1.0, Stroke::new(0.5, Color32::from_rgb(60, 60, 60)));
+                // Note name centered on the key's frequency.
+                painter.text(
+                    Pos2::new(x_center, piano_top + black_h - 4.0),
+                    egui::Align2::CENTER_BOTTOM,
+                    NOTE_NAMES[semitone],
+                    FontId::proportional(7.0),
+                    Color32::from_rgb(180, 180, 180),
+                );
+            }
+        }
+
+        EdoOverlay::Edo31 => {
+            // 31 equal steps per octave. Anchor so that the played note (hz) falls on a
+            // step boundary. Step size in cents = 1200/31 ≈ 38.7 cents.
+            // Find the step number of hz relative to A=440 at the center of the display.
+            // We span one full octave (31 steps) centered at hz.
+            // Display range is [hz/2, hz*2] = two octaves = 62 steps total.
+            let steps_per_octave = 31.0_f32;
+            // Step number of hz relative to A=440: n = 31 * log2(hz/440)
+            let center_step_f = steps_per_octave * (hz / 440.0_f32).log2();
+            let center_step = center_step_f.round() as i32;
+            // Display covers hz/2 to hz*2 = 2 octaves = 62 steps.
+            let lo_step = center_step - 31;
+            let hi_step = center_step + 31;
+
+            for s in lo_step..hi_step {
+                let f_left  = 440.0 * 2.0_f32.powf(s as f32 / steps_per_octave);
+                let f_right = 440.0 * 2.0_f32.powf((s + 1) as f32 / steps_per_octave);
+                if f_right < min_freq || f_left > max_freq {
+                    continue;
+                }
+                let x_left  = draw_left + draw_width * freq_to_t(f_left.max(min_freq));
+                let x_right = draw_left + draw_width * freq_to_t(f_right.min(max_freq));
+                // Alternate shading; use absolute step index so shading is stable.
+                let fill = if s.rem_euclid(2) == 0 {
+                    Color32::from_rgb(50, 50, 65)
+                } else {
+                    Color32::from_rgb(38, 38, 50)
+                };
+                let key_rect = egui::Rect::from_min_max(
+                    Pos2::new(x_left, piano_top),
+                    Pos2::new(x_right - 0.5, piano_bottom),
+                );
+                painter.rect_filled(key_rect, 0.0, fill);
+                // Step number label at every 5th step relative to the center note.
+                let rel = s - center_step;
+                if rel % 5 == 0 {
+                    painter.text(
+                        Pos2::new((x_left + x_right) * 0.5, piano_top + piano_height * 0.5),
+                        egui::Align2::CENTER_CENTER,
+                        format!("{:+}", rel),
+                        FontId::proportional(9.0),
+                        Color32::from_rgb(140, 140, 170),
+                    );
+                }
+            }
+            // Top border line.
+            painter.line_segment(
+                [Pos2::new(draw_left, piano_top), Pos2::new(draw_left + draw_width, piano_top)],
+                Stroke::new(0.5, Color32::from_rgb(80, 80, 100)),
+            );
+        }
+    }
+
+    // --- Ratio markers: short ticks + staggered labels ---
+    // Sort markers by x position for collision assignment.
+    let mut marker_xs: Vec<(usize, f32)> = markers.iter().enumerate()
+        .map(|(i, m)| (i, draw_left + draw_width * freq_to_t(m.frequency).clamp(0.0, 1.0)))
+        .collect();
+    marker_xs.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+
+    // Assign each marker to row A or B, alternating and avoiding overlap.
+    let label_min_gap = 55.0_f32;
+    let mut row_assignments: Vec<u8> = vec![0; markers.len()];
+    let mut last_x_row = [f32::NEG_INFINITY, f32::NEG_INFINITY]; // [row_a, row_b]
+    for &(idx, x) in &marker_xs {
+        // Try preferred row (alternating), fall back to other if too close.
+        let preferred: u8 = if last_x_row[0] <= last_x_row[1] { 0 } else { 1 };
+        let other: u8 = 1 - preferred;
+        let row = if x - last_x_row[preferred as usize] >= label_min_gap {
+            preferred
+        } else if x - last_x_row[other as usize] >= label_min_gap {
+            other
+        } else {
+            preferred // overlap unavoidable, place anyway
+        };
+        row_assignments[idx] = row;
+        last_x_row[row as usize] = x;
+    }
+
+    for (i, m) in markers.iter().enumerate() {
+        let t = freq_to_t(m.frequency);
+        let x = draw_left + draw_width * t.clamp(0.0, 1.0);
+
+        let text_align = if t <= 0.02 {
             egui::Align2::LEFT_TOP
-        } else if t >= 1.0 {
+        } else if t >= 0.98 {
             egui::Align2::RIGHT_TOP
         } else {
             egui::Align2::CENTER_TOP
         };
 
+        // Short tick at the top of the piano area.
+        let tick_top = piano_top - 10.0;
         painter.line_segment(
-            [Pos2::new(x, line_top), Pos2::new(x, line_bottom)],
-            Stroke::new(1.5, Color32::from_rgb(100, 100, 130)),
+            [Pos2::new(x, tick_top), Pos2::new(x, piano_top)],
+            Stroke::new(1.5, Color32::from_rgb(160, 160, 200)),
         );
 
-        painter.text(
-            Pos2::new(x, label_y),
-            text_align,
-            format!("{:.2} Hz", m.frequency),
-            FontId::proportional(13.0),
-            Color32::from_rgb(220, 220, 240),
+        // Connector line from tick up to label row.
+        let label_row_y = if row_assignments[i] == 0 { row_a_y } else { row_b_y };
+        painter.line_segment(
+            [Pos2::new(x, tick_top), Pos2::new(x, label_row_y + 26.0)],
+            Stroke::new(0.5, Color32::from_rgb(80, 80, 110)),
         );
 
+        // Ratio label.
         painter.text(
-            Pos2::new(x, ratio_y),
+            Pos2::new(x, label_row_y),
             text_align,
             &m.ratio_label,
-            FontId::proportional(12.0),
+            FontId::proportional(13.0),
             Color32::from_rgb(160, 200, 255),
+        );
+        // Hz label just below ratio.
+        painter.text(
+            Pos2::new(x, label_row_y + 15.0),
+            text_align,
+            format!("{:.1}Hz", m.frequency),
+            FontId::proportional(10.0),
+            Color32::from_rgb(140, 140, 160),
         );
     }
 
