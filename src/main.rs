@@ -2,7 +2,7 @@ mod app;
 mod audio;
 mod config;
 mod keyboard;
-mod lumatone;
+mod hexlander;
 
 use app::CommaApp;
 

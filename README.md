@@ -3,7 +3,8 @@
 A just intonation digital keyboard
 
 ## todo
-- display 12tet relative notes on the grid
+- show freq and ratio of 12edo notes
+- clean up top ui
 - mutiple notes/harmonic
     - show lcd/mcd of frequencies/ratios being played
 - determine number of keys
@@ -12,7 +13,11 @@ A just intonation digital keyboard
     - what ratios get us the closes to the current 12edo
 - consider also using the golden ratio as an interval lol
     - both positive and negative
-
+- hardware
+    - cheapest pcb or self contained device
+    - types of pressure sensitive keys to use
+    - onboard sound?
+- ratios don't exactly line up when in linear mode with the keyboard
 ## Tech Stack
 - Rust with Cpal and Egui
 - eframe

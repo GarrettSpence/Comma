@@ -6,13 +6,13 @@ use eframe::egui::{Color32, FontId, Pos2, Shape, Stroke};
 
 use crate::audio::AudioEngine;
 use crate::keyboard::KeyboardLayout;
-use crate::lumatone::{LumatoneLayout, Section, ThumbAction, ALL_THUMB_ACTIONS};
+use crate::hexlander::{HexlanderLayout, Section, ThumbAction, ALL_THUMB_ACTIONS};
 
 /// Which keyboard layout is displayed in the bottom panel.
 #[derive(Clone, Copy, PartialEq)]
 pub enum LayoutMode {
     Bosanquet,
-    Lumatone,
+    Hexlander,
 }
 
 /// How the frequency axis is scaled in the timeline panel.
@@ -32,7 +32,7 @@ pub enum EdoOverlay {
 
 pub struct CommaApp {
     pub layout: KeyboardLayout,
-    pub lumatone: LumatoneLayout,
+    pub hexlander: HexlanderLayout,
     pub audio: AudioEngine,
     pub mode: LayoutMode,
     /// IDs of keys currently held down.
@@ -41,7 +41,7 @@ pub struct CommaApp {
     pressed_key_id: Option<u64>,
     /// Frequency of the most recently pressed key, shown in the timeline panel.
     current_freq: Option<f32>,
-    /// Whether the Lumatone layout is in key-mapping edit mode.
+    /// Whether the Hexlander layout is in key-mapping edit mode.
     edit_mode: bool,
     /// The (hand, index) of the Main key selected for ratio editing.
     selected_key: Option<(u8, u8)>,
@@ -65,7 +65,7 @@ pub struct CommaApp {
     /// True while waiting for the user to press a physical key to bind to the
     /// currently selected hex key in edit mode.
     awaiting_keyboard_bind: bool,
-    /// IDs of Lumatone keys currently held via physical keyboard (separate from
+    /// IDs of Hexlander keys currently held via physical keyboard (separate from
     /// mouse-held keys so the two input paths don't interfere).
     kb_held_keys: HashSet<u64>,
     /// Map of note id → frequency for all currently held notes (used for waveform display).
@@ -75,13 +75,13 @@ pub struct CommaApp {
 impl CommaApp {
     pub fn new(layout: KeyboardLayout, audio: AudioEngine) -> Self {
         let hex_radius = layout.hex_radius;
-        let mut lumatone = LumatoneLayout::new(hex_radius);
-        crate::config::load(&mut lumatone);
+        let mut hexlander = HexlanderLayout::new(hex_radius);
+        crate::config::load(&mut hexlander);
         CommaApp {
             layout,
-            lumatone,
+            hexlander,
             audio,
-            mode: LayoutMode::Bosanquet,
+            mode: LayoutMode::Hexlander,
             held_keys: HashSet::new(),
             pressed_key_id: None,
             current_freq: None,
@@ -118,8 +118,8 @@ impl eframe::App for CommaApp {
         let timeline_scale = &mut self.timeline_scale;
         let edo_overlay = &mut self.edo_overlay;
         // Collect unique user-assigned ratios from all Main keys.
-        let mut assigned_ratios: Vec<(u32, u32)> = self.lumatone.keys.iter()
-            .filter(|k| k.section == crate::lumatone::Section::Main)
+        let mut assigned_ratios: Vec<(u32, u32)> = self.hexlander.keys.iter()
+            .filter(|k| k.section == crate::hexlander::Section::Main)
             .filter_map(|k| k.ratio)
             .collect::<std::collections::HashSet<_>>()
             .into_iter()
@@ -141,7 +141,7 @@ impl eframe::App for CommaApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             match self.mode {
                 LayoutMode::Bosanquet => self.render_bosanquet(ui, ctx),
-                LayoutMode::Lumatone  => self.render_lumatone(ui, ctx),
+                LayoutMode::Hexlander  => self.render_hexlander(ui, ctx),
             }
         });
     }
@@ -186,8 +186,8 @@ fn render_timeline(
     let btn_rect = egui::Rect::from_min_size(btn_pos, btn_size);
 
     let layout_label = match mode {
-        LayoutMode::Bosanquet => "Lumatone layout",
-        LayoutMode::Lumatone  => "Bosanquet layout",
+        LayoutMode::Bosanquet => "Hexlander layout",
+        LayoutMode::Hexlander  => "Bosanquet layout",
     };
 
     if ui.put(
@@ -197,8 +197,8 @@ fn render_timeline(
             .stroke(Stroke::new(1.0, Color32::from_rgb(100, 100, 160))),
     ).clicked() {
         *mode = match *mode {
-            LayoutMode::Bosanquet => LayoutMode::Lumatone,
-            LayoutMode::Lumatone  => LayoutMode::Bosanquet,
+            LayoutMode::Bosanquet => LayoutMode::Hexlander,
+            LayoutMode::Hexlander  => LayoutMode::Bosanquet,
         };
         // Leave edit mode when switching layouts.
         *edit_mode = false;
@@ -232,6 +232,8 @@ fn render_timeline(
     }
 
     // --- EDO overlay cycle button (left of scale button) ---
+    // In Hexlander mode the Edit button sits further left; EDO stays in its fixed slot.
+    let edo_right = scale_right - 90.0 - 8.0;
     {
         let edo_label = match *edo_overlay {
             EdoOverlay::None  => "EDO: Off",
@@ -239,7 +241,7 @@ fn render_timeline(
             EdoOverlay::Edo31 => "EDO: 31",
         };
         let edo_size = egui::vec2(80.0, 26.0);
-        let edo_pos = egui::pos2(scale_right - 90.0 - 8.0 - edo_size.x - 8.0, rect.top() + 10.0);
+        let edo_pos = egui::pos2(edo_right - edo_size.x, rect.top() + 10.0);
         let edo_rect = egui::Rect::from_min_size(edo_pos, edo_size);
         let edo_active = *edo_overlay != EdoOverlay::None;
         if ui.put(
@@ -256,11 +258,10 @@ fn render_timeline(
         }
     }
 
-    // --- Edit keys button (only shown in Lumatone mode, to its left of scale button) ---
-    if *mode == LayoutMode::Lumatone {
-        let scale_left = btn_pos.x - 90.0 - 8.0;
+    // --- Edit keys button (only shown in Hexlander mode, left of EDO button) ---
+    if *mode == LayoutMode::Hexlander {
         let edit_size = egui::vec2(100.0, 26.0);
-        let edit_pos = egui::pos2(scale_left - edit_size.x - 8.0, rect.top() + 10.0);
+        let edit_pos = egui::pos2(edo_right - 80.0 - 8.0 - edit_size.x, rect.top() + 10.0);
         let edit_rect = egui::Rect::from_min_size(edit_pos, edit_size);
 
         let edit_label = if *edit_mode { "Done editing" } else { "Edit keys" };
@@ -288,7 +289,7 @@ fn render_timeline(
     let painter = ui.painter();
 
     // --- Melodic mode indicator (bottom-left of timeline panel) ---
-    if *mode == LayoutMode::Lumatone {
+    if *mode == LayoutMode::Hexlander {
         let (indicator, color) = if melodic_mode {
             ("● Melodic", Color32::from_rgb(255, 180, 60))
         } else {
@@ -782,14 +783,14 @@ impl CommaApp {
     }
 
     // -----------------------------------------------------------------------
-    // Lumatone dual-hand rendering
+    // Hexlander dual-hand rendering
     // -----------------------------------------------------------------------
 
-    fn render_lumatone(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn render_hexlander(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let panel_rect = ui.available_rect_before_wrap();
-        let r = self.lumatone.hex_radius;
+        let r = self.hexlander.hex_radius;
 
-        self.lumatone.update_centers(panel_rect);
+        self.hexlander.update_centers(panel_rect);
 
         let mouse_pos: Option<Pos2> = ctx.input(|i| i.pointer.latest_pos());
         let btn_down     = ctx.input(|i| i.pointer.primary_down());
@@ -824,7 +825,7 @@ impl CommaApp {
             // clicking a Thumb key opens action editor.
             if btn_pressed && !pointer_over_ui {
                 if let Some(pos) = mouse_pos {
-                    if let Some(k) = self.lumatone.key_at(pos) {
+                    if let Some(k) = self.hexlander.key_at(pos) {
                         match k.section {
                             Section::Main => {
                                 self.ratio_input = k.ratio
@@ -863,10 +864,10 @@ impl CommaApp {
                             let sel = self.selected_key.map(|(h, i)| (h, i, Section::Main))
                                 .or_else(|| self.selected_thumb.map(|(h, i)| (h, i, Section::Thumb)));
                             if let Some((sh, si, ss)) = sel {
-                                self.lumatone.keyboard_map.retain(|_, &mut (h, i, s)| {
+                                self.hexlander.keyboard_map.retain(|_, &mut (h, i, s)| {
                                     !(h == sh && i == si && s == ss)
                                 });
-                                crate::config::save(&self.lumatone);
+                                crate::config::save(&self.hexlander);
                             }
                             self.awaiting_keyboard_bind = false;
                         }
@@ -875,12 +876,12 @@ impl CommaApp {
                                 .or_else(|| self.selected_thumb.map(|(h, i)| (h, i, Section::Thumb)));
                             if let Some((sh, si, ss)) = sel {
                                 // A physical key maps to exactly one hex key — remove stale entries.
-                                self.lumatone.keyboard_map.remove(&key);
-                                self.lumatone.keyboard_map.retain(|_, &mut (h, i, s)| {
+                                self.hexlander.keyboard_map.remove(&key);
+                                self.hexlander.keyboard_map.retain(|_, &mut (h, i, s)| {
                                     !(h == sh && i == si && s == ss)
                                 });
-                                self.lumatone.keyboard_map.insert(key, (sh, si, ss));
-                                crate::config::save(&self.lumatone);
+                                self.hexlander.keyboard_map.insert(key, (sh, si, ss));
+                                crate::config::save(&self.hexlander);
                             }
                             self.awaiting_keyboard_bind = false;
                         }
@@ -892,12 +893,12 @@ impl CommaApp {
             // Normal play mode — mouse input.
             if btn_pressed && !pointer_over_ui {
                 if let Some(pos) = mouse_pos {
-                    if let Some(k) = self.lumatone.key_at(pos) {
+                    if let Some(k) = self.hexlander.key_at(pos) {
                         match k.section {
                             Section::Main => {
                                 let freq = key_frequency(k.ring, k.ratio, self.fundamental_hz);
                                 if let Some(freq) = freq {
-                                    let id = lumatone_key_id(k.hand, k.index, k.section);
+                                    let id = hexlander_key_id(k.hand, k.index, k.section);
                                     self.audio.start_note(id, freq);
                                     self.held_keys.insert(id);
                                     self.active_freqs.insert(id, freq);
@@ -944,12 +945,12 @@ impl CommaApp {
 
             // Normal play mode — keyboard input.
             for &(key, pressed) in &kb_events {
-                if let Some(&(hand, index, section)) = self.lumatone.keyboard_map.get(&key) {
-                    let id = lumatone_key_id(hand, index, section);
+                if let Some(&(hand, index, section)) = self.hexlander.keyboard_map.get(&key) {
+                    let id = hexlander_key_id(hand, index, section);
                     if pressed {
                         match section {
                             Section::Main => {
-                                if let Some(k) = self.lumatone.keys.iter()
+                                if let Some(k) = self.hexlander.keys.iter()
                                     .find(|k| k.hand == hand && k.index == index && k.section == Section::Main)
                                 {
                                     if let Some(freq) = key_frequency(k.ring, k.ratio, self.fundamental_hz) {
@@ -964,7 +965,7 @@ impl CommaApp {
                                 }
                             }
                             Section::Thumb => {
-                                if let Some(k) = self.lumatone.keys.iter()
+                                if let Some(k) = self.hexlander.keys.iter()
                                     .find(|k| k.hand == hand && k.index == index && k.section == Section::Thumb)
                                 {
                                     if let Some(action) = k.action {
@@ -1020,13 +1021,13 @@ impl CommaApp {
         );
 
         // Collect key data before borrowing self mutably for the popups.
-        let key_data: Vec<(u8, u8, u8, Section, Pos2, Option<(u32, u32)>, Option<ThumbAction>)> = self.lumatone.keys.iter()
+        let key_data: Vec<(u8, u8, u8, Section, Pos2, Option<(u32, u32)>, Option<ThumbAction>)> = self.hexlander.keys.iter()
             .map(|k| (k.hand, k.index, k.ring, k.section, k.center, k.ratio, k.action))
             .collect();
 
         // --- Draw keys ---
         for &(hand, index, ring, section, center, ratio, action) in &key_data {
-            let id = lumatone_key_id(hand, index, section);
+            let id = hexlander_key_id(hand, index, section);
             let is_held = self.held_keys.contains(&id) || self.kb_held_keys.contains(&id);
             let is_selected = self.edit_mode && match section {
                 Section::Main  => self.selected_key   == Some((hand, index)),
@@ -1063,7 +1064,7 @@ impl CommaApp {
                 Color32::from_rgb(0, 0, 0)
             };
 
-            let verts = LumatoneLayout::hex_vertices(center, r);
+            let verts = HexlanderLayout::hex_vertices(center, r);
             painter.add(Shape::convex_polygon(
                 verts.to_vec(),
                 fill,
@@ -1142,7 +1143,7 @@ impl CommaApp {
                         ui.separator();
 
                         // Keyboard binding.
-                        let bound_key = self.lumatone.bound_key(sel_hand, sel_index, Section::Main);
+                        let bound_key = self.hexlander.bound_key(sel_hand, sel_index, Section::Main);
                         let binding_label = bound_key
                             .map(|k| format!("Key: {:?}", k))
                             .unwrap_or_else(|| "No key bound".to_string());
@@ -1162,13 +1163,13 @@ impl CommaApp {
                 if set_clicked {
                     match parse_ratio(&self.ratio_input) {
                         Ok((n, d)) => {
-                            if let Some(k) = self.lumatone.keys.iter_mut()
+                            if let Some(k) = self.hexlander.keys.iter_mut()
                                 .find(|k| k.section == Section::Main && k.hand == sel_hand && k.index == sel_index)
                             {
                                 k.ratio = Some((n, d));
                             }
                             self.ratio_error = None;
-                            crate::config::save(&self.lumatone);
+                            crate::config::save(&self.hexlander);
                         }
                         Err(msg) => {
                             self.ratio_error = Some(msg);
@@ -1177,14 +1178,14 @@ impl CommaApp {
                 }
 
                 if clear_clicked {
-                    if let Some(k) = self.lumatone.keys.iter_mut()
+                    if let Some(k) = self.hexlander.keys.iter_mut()
                         .find(|k| k.section == Section::Main && k.hand == sel_hand && k.index == sel_index)
                     {
                         k.ratio = None;
                     }
                     self.ratio_input.clear();
                     self.ratio_error = None;
-                    crate::config::save(&self.lumatone);
+                    crate::config::save(&self.hexlander);
                 }
             }
 
@@ -1245,7 +1246,7 @@ impl CommaApp {
                         ui.separator();
 
                         // Keyboard binding.
-                        let bound_key = self.lumatone.bound_key(sel_hand, sel_index, Section::Thumb);
+                        let bound_key = self.hexlander.bound_key(sel_hand, sel_index, Section::Thumb);
                         let binding_label = bound_key
                             .map(|k| format!("Key: {:?}", k))
                             .unwrap_or_else(|| "No key bound".to_string());
@@ -1265,22 +1266,22 @@ impl CommaApp {
                 if set_clicked {
                     let new_action = self.thumb_action_selection
                         .map(|i| ALL_THUMB_ACTIONS[i]);
-                    if let Some(k) = self.lumatone.keys.iter_mut()
+                    if let Some(k) = self.hexlander.keys.iter_mut()
                         .find(|k| k.section == Section::Thumb && k.hand == sel_hand && k.index == sel_index)
                     {
                         k.action = new_action;
                     }
-                    crate::config::save(&self.lumatone);
+                    crate::config::save(&self.hexlander);
                 }
 
                 if clear_clicked {
-                    if let Some(k) = self.lumatone.keys.iter_mut()
+                    if let Some(k) = self.hexlander.keys.iter_mut()
                         .find(|k| k.section == Section::Thumb && k.hand == sel_hand && k.index == sel_index)
                     {
                         k.action = None;
                     }
                     self.thumb_action_selection = None;
-                    crate::config::save(&self.lumatone);
+                    crate::config::save(&self.hexlander);
                 }
             }
         }
@@ -1295,13 +1296,13 @@ impl CommaApp {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Encode a Lumatone key's (hand, index, section) as a unique u64 id.
-fn lumatone_key_id(hand: u8, index: u8, section: Section) -> u64 {
+/// Encode a Hexlander key's (hand, index, section) as a unique u64 id.
+fn hexlander_key_id(hand: u8, index: u8, section: Section) -> u64 {
     let section_bit: u64 = if section == Section::Thumb { 1 << 16 } else { 0 };
     0x8000_0000_u64 | section_bit | ((hand as u64) << 8) | index as u64
 }
 
-/// Compute the frequency for a Lumatone key relative to the current fundamental.
+/// Compute the frequency for a Hexlander key relative to the current fundamental.
 /// Center keys (ring 0) always play the fundamental.
 /// Other keys play their assigned ratio × fundamental; unassigned keys are silent.
 fn key_frequency(ring: u8, ratio: Option<(u32, u32)>, fundamental: f32) -> Option<f32> {

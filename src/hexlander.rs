@@ -39,7 +39,7 @@ impl ThumbAction {
 
 pub const ALL_THUMB_ACTIONS: &[ThumbAction] = &[ThumbAction::MelodicModeToggle];
 
-/// A single hex key in the Lumatone-style dual-hand layout.
+/// A single hex key in the Hexlander-style dual-hand layout.
 #[derive(Clone)]
 pub struct HexKey {
     /// Which hand this key belongs to (0 = left, 1 = right).
@@ -87,7 +87,7 @@ pub fn key_from_str(s: &str) -> Option<egui::Key> {
 }
 
 /// Encode a keyboard-map value as "hand:index:section".
-pub fn lumatone_kb_str(hand: u8, index: u8, section: Section) -> String {
+pub fn hexlander_kb_str(hand: u8, index: u8, section: Section) -> String {
     let s = match section {
         Section::Main => "main",
         Section::Thumb => "thumb",
@@ -96,7 +96,7 @@ pub fn lumatone_kb_str(hand: u8, index: u8, section: Section) -> String {
 }
 
 /// Parse a "hand:index:section" string back into its components.
-pub fn parse_lumatone_kb_str(s: &str) -> Option<(u8, u8, Section)> {
+pub fn parse_hexlander_kb_str(s: &str) -> Option<(u8, u8, Section)> {
     let parts: Vec<&str> = s.splitn(3, ':').collect();
     if parts.len() != 3 {
         return None;
@@ -115,7 +115,7 @@ pub fn parse_lumatone_kb_str(s: &str) -> Option<(u8, u8, Section)> {
 // Default QWERTY keyboard mapping
 // ---------------------------------------------------------------------------
 
-/// Returns the default QWERTY keyboard map for the Lumatone layout.
+/// Returns the default QWERTY keyboard map for the Hexlander layout.
 /// Maps physical keys to (hand, index, section) tuples.
 pub fn default_keyboard_map() -> HashMap<egui::Key, (u8, u8, Section)> {
     use egui::Key::*;
@@ -208,16 +208,16 @@ const RING2: [(i32, i32); 12] = [
 // Layout
 // ---------------------------------------------------------------------------
 
-/// The full Lumatone dual-hand layout (main + thumb clusters).
-pub struct LumatoneLayout {
+/// The full Hexlander dual-hand layout (main + thumb clusters).
+pub struct HexlanderLayout {
     pub keys: Vec<HexKey>,
     /// Center-to-vertex radius of each hexagon (pixels).
     pub hex_radius: f32,
-    /// Maps physical keyboard keys to Lumatone hex keys (hand, index, section).
+    /// Maps physical keyboard keys to Hexlander hex keys (hand, index, section).
     pub keyboard_map: HashMap<egui::Key, (u8, u8, Section)>,
 }
 
-impl LumatoneLayout {
+impl HexlanderLayout {
     pub fn new(hex_radius: f32) -> Self {
         // 2 hands × (19 main + 7 thumb) = 52 keys total.
         let mut keys = Vec::with_capacity(52);
@@ -239,7 +239,7 @@ impl LumatoneLayout {
             }
         }
 
-        LumatoneLayout { keys, hex_radius, keyboard_map: default_keyboard_map() }
+        HexlanderLayout { keys, hex_radius, keyboard_map: default_keyboard_map() }
     }
 
     pub fn update_centers(&mut self, panel_rect: egui::Rect) {
@@ -263,10 +263,13 @@ impl LumatoneLayout {
 
         // Shift main clusters up slightly so thumbs fit beneath within the panel.
         let total_half_h = cluster_half_h + hex_gap + thumb_half_h;
-        let layout_cy = mid_y.clamp(
-            panel_rect.top()    + total_half_h,
-            panel_rect.bottom() - total_half_h,
-        );
+        let clamp_min = panel_rect.top()    + total_half_h;
+        let clamp_max = panel_rect.bottom() - total_half_h;
+        let layout_cy = if clamp_min <= clamp_max {
+            mid_y.clamp(clamp_min, clamp_max)
+        } else {
+            mid_y // panel too small to fit layout; just center it and let it clip
+        };
 
         // Main cluster horizontal centers (gap of 2r between them).
         let gap = r * 2.0;

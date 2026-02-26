@@ -3,14 +3,14 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::lumatone::{
-    default_keyboard_map, key_from_str, key_map_id, key_to_str, lumatone_kb_str,
-    parse_lumatone_kb_str, LumatoneLayout, Section, ThumbAction,
+use crate::hexlander::{
+    default_keyboard_map, key_from_str, key_map_id, key_to_str, hexlander_kb_str,
+    parse_hexlander_kb_str, HexlanderLayout, Section, ThumbAction,
 };
 
 fn map_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    Some(exe.parent()?.join("lumatone_map.json"))
+    Some(exe.parent()?.join("hexlander_map.json"))
 }
 
 // ---------------------------------------------------------------------------
@@ -31,7 +31,7 @@ struct SaveFile {
 // Public API
 // ---------------------------------------------------------------------------
 
-pub fn load(layout: &mut LumatoneLayout) {
+pub fn load(layout: &mut HexlanderLayout) {
     let Some(path) = map_path() else { return };
     let Ok(bytes) = std::fs::read(&path) else { return };
 
@@ -50,11 +50,11 @@ pub fn load(layout: &mut LumatoneLayout) {
     // Migration: old format was a flat HashMap<String, (u32, u32)>.
     if let Ok(old) = serde_json::from_slice::<HashMap<String, (u32, u32)>>(&bytes) {
         apply_ratios(layout, &old);
-        // keyboard_map already set to defaults in LumatoneLayout::new
+        // keyboard_map already set to defaults in HexlanderLayout::new
     }
 }
 
-pub fn save(layout: &LumatoneLayout) {
+pub fn save(layout: &HexlanderLayout) {
     let Some(path) = map_path() else { return };
 
     let ratios: HashMap<String, (u32, u32)> = layout
@@ -75,7 +75,7 @@ pub fn save(layout: &LumatoneLayout) {
         .keyboard_map
         .iter()
         .map(|(&k, &(hand, index, section))| {
-            (key_to_str(k), lumatone_kb_str(hand, index, section))
+            (key_to_str(k), hexlander_kb_str(hand, index, section))
         })
         .collect();
 
@@ -89,13 +89,13 @@ pub fn save(layout: &LumatoneLayout) {
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn apply_ratios(layout: &mut LumatoneLayout, map: &HashMap<String, (u32, u32)>) {
+fn apply_ratios(layout: &mut HexlanderLayout, map: &HashMap<String, (u32, u32)>) {
     for key in layout.keys.iter_mut().filter(|k| k.section == Section::Main) {
         key.ratio = map.get(&key_map_id(key.hand, key.index)).copied();
     }
 }
 
-fn apply_actions(layout: &mut LumatoneLayout, map: &HashMap<String, String>) {
+fn apply_actions(layout: &mut HexlanderLayout, map: &HashMap<String, String>) {
     for key in layout.keys.iter_mut().filter(|k| k.section == Section::Thumb) {
         key.action = map
             .get(&key_map_id(key.hand, key.index))
@@ -103,12 +103,12 @@ fn apply_actions(layout: &mut LumatoneLayout, map: &HashMap<String, String>) {
     }
 }
 
-fn apply_keyboard_map(layout: &mut LumatoneLayout, map: &HashMap<String, String>) {
+fn apply_keyboard_map(layout: &mut HexlanderLayout, map: &HashMap<String, String>) {
     layout.keyboard_map.clear();
-    for (key_name, luma_str) in map {
+    for (key_name, hexlander_str) in map {
         if let (Some(k), Some(triple)) = (
             key_from_str(key_name),
-            parse_lumatone_kb_str(luma_str),
+            parse_hexlander_kb_str(hexlander_str),
         ) {
             layout.keyboard_map.insert(k, triple);
         }
