@@ -147,6 +147,34 @@ impl eframe::App for CommaApp {
     }
 }
 
+/// Find the simplest rational approximation `(p, q)` for `target` such that
+/// `|p/q - target| / target < rel_tolerance`.  Uses the mediants (binary search
+/// on the Stern-Brocot tree) algorithm with a denominator cap so it terminates quickly.
+fn best_rational(target: f32, rel_tolerance: f32, max_denom: u32) -> (u32, u32) {
+    // Bracket with [lo_p/lo_q, hi_p/hi_q] and bisect via mediants.
+    let (mut lo_p, mut lo_q) = (target.floor() as u32, 1u32);
+    let (mut hi_p, mut hi_q) = (lo_p + 1, 1u32);
+    loop {
+        let med_p = lo_p + hi_p;
+        let med_q = lo_q + hi_q;
+        if med_q > max_denom {
+            // Can't refine further; pick whichever bound is closer.
+            let lo_err = (lo_p as f32 / lo_q as f32 - target).abs();
+            let hi_err = (hi_p as f32 / hi_q as f32 - target).abs();
+            return if lo_err <= hi_err { (lo_p, lo_q) } else { (hi_p, hi_q) };
+        }
+        let med_val = med_p as f32 / med_q as f32;
+        if (med_val - target).abs() / target < rel_tolerance {
+            return (med_p, med_q);
+        }
+        if med_val < target {
+            lo_p = med_p; lo_q = med_q;
+        } else {
+            hi_p = med_p; hi_q = med_q;
+        }
+    }
+}
+
 /// Draw the hz/ratio visualizer in the top panel, plus layout and edit toggles.
 #[allow(clippy::too_many_arguments)]
 fn render_timeline(
@@ -372,8 +400,10 @@ fn render_timeline(
 
     // --- Vertical layout of marker area ---
     // Piano keys sit at the bottom of the marker area; labels stagger above.
+    // In 12-EDO mode we reserve extra space below the piano for per-key ratio/hz labels.
     let piano_height = 58.0_f32;
-    let piano_bottom = marker_bottom - 4.0;
+    let edo12_label_height = if *edo_overlay == EdoOverlay::Edo12 { 42.0_f32 } else { 0.0_f32 };
+    let piano_bottom = marker_bottom - 4.0 - edo12_label_height;
     let piano_top    = piano_bottom - piano_height;
     // Two label rows above the piano, each row = ratio (13px) + hz (11px) + gap.
     let row_height   = 30.0_f32;
@@ -504,6 +534,42 @@ fn render_timeline(
                     NOTE_NAMES[semitone],
                     FontId::proportional(7.0),
                     Color32::from_rgb(180, 180, 180),
+                );
+            }
+
+            // --- Per-key ratio and Hz labels below the piano ---
+            // Show ratio (as decimal multiplier relative to current fundamental) and
+            // frequency in Hz for each visible key.
+            let label_area_top = piano_bottom + 5.0;
+            for n in scan_lo..=scan_hi {
+                let f_key = midi_to_freq(n);
+                if f_key < min_freq || f_key > max_freq {
+                    continue;
+                }
+                let x_center = key_center_x(n);
+                let semitone = n.rem_euclid(12) as usize;
+                let ratio_val = f_key / hz;
+                let (ratio_color, hz_color) = if BLACK_SEMITONES.contains(&(semitone as i32)) {
+                    (Color32::from_rgb(160, 160, 190), Color32::from_rgb(120, 120, 140))
+                } else {
+                    (Color32::from_rgb(160, 200, 255), Color32::from_rgb(140, 140, 160))
+                };
+                // Ratio as integer fraction x:y (best rational approximation).
+                let (p, q) = best_rational(ratio_val, 0.001, 999);
+                painter.text(
+                    Pos2::new(x_center, label_area_top),
+                    egui::Align2::CENTER_TOP,
+                    format!("{}:{}", p, q),
+                    FontId::proportional(8.0),
+                    ratio_color,
+                );
+                // Hz rounded to 2 decimal places.
+                painter.text(
+                    Pos2::new(x_center, label_area_top + 14.0),
+                    egui::Align2::CENTER_TOP,
+                    format!("{:.2}Hz", f_key),
+                    FontId::proportional(8.0),
+                    hz_color,
                 );
             }
         }

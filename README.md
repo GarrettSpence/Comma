@@ -3,8 +3,6 @@
 A just intonation digital keyboard
 
 ## todo
-- show freq and ratio of 12edo notes
-- clean up top ui
 - mutiple notes/harmonic
     - show lcd/mcd of frequencies/ratios being played
 - determine number of keys
