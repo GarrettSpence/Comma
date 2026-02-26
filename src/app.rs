@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use eframe::egui;
@@ -58,6 +58,8 @@ pub struct CommaApp {
     /// IDs of Lumatone keys currently held via physical keyboard (separate from
     /// mouse-held keys so the two input paths don't interfere).
     kb_held_keys: HashSet<u64>,
+    /// Map of note id → frequency for all currently held notes (used for waveform display).
+    active_freqs: HashMap<u64, f32>,
 }
 
 impl CommaApp {
@@ -84,6 +86,7 @@ impl CommaApp {
             timeline_scale: TimelineScale::Logarithmic,
             awaiting_keyboard_bind: false,
             kb_held_keys: HashSet::new(),
+            active_freqs: HashMap::new(),
         }
     }
 }
@@ -114,10 +117,12 @@ impl eframe::App for CommaApp {
             let fb = b.0 as f32 / b.1 as f32;
             fa.partial_cmp(&fb).unwrap()
         });
+        // Collect the active frequencies for the waveform display.
+        let active_freq_list: Vec<f32> = self.active_freqs.values().copied().collect();
         egui::TopBottomPanel::top("timeline_panel")
             .exact_height(half_height)
             .show(ctx, |ui| {
-                render_timeline(ui, current_freq, &assigned_ratios, timeline_scale, mode, edit_mode, selected_key, ratio_input, ratio_error, selected_thumb, melodic_mode);
+                render_timeline(ui, current_freq, &assigned_ratios, &active_freq_list, timeline_scale, mode, edit_mode, selected_key, ratio_input, ratio_error, selected_thumb, melodic_mode);
             });
 
         // Bottom half — the active keyboard layout.
@@ -136,6 +141,7 @@ fn render_timeline(
     ui: &mut egui::Ui,
     freq: Option<f32>,
     assigned_ratios: &[(u32, u32)],
+    active_freqs: &[f32],
     timeline_scale: &mut TimelineScale,
     mode: &mut LayoutMode,
     edit_mode: &mut bool,
@@ -151,6 +157,14 @@ fn render_timeline(
     {
         let painter = ui.painter();
         painter.rect_filled(rect, 0.0, Color32::from_rgb(18, 18, 22));
+        // Panel title.
+        painter.text(
+            egui::pos2(rect.left() + 10.0, rect.top() + 10.0),
+            egui::Align2::LEFT_TOP,
+            "Harmonic View",
+            FontId::proportional(13.0),
+            Color32::from_rgb(90, 90, 110),
+        );
     }
 
     // --- Layout toggle button (top-right corner) ---
@@ -251,13 +265,23 @@ fn render_timeline(
     }
 
     // --- Frequency visualizer ---
+    // Split the panel: top portion for ratio markers, bottom portion for waveform.
+    let wave_height = (rect.height() * 0.52).max(60.0);
+    let marker_bottom = rect.bottom() - wave_height;
+    let wave_top = marker_bottom;
+
     let Some(hz) = freq else {
         painter.text(
-            rect.center(),
+            egui::pos2(rect.center().x, (rect.top() + marker_bottom) * 0.5),
             egui::Align2::CENTER_CENTER,
             "play a note",
             FontId::proportional(14.0),
             Color32::from_rgb(80, 80, 90),
+        );
+        // Draw empty waveform area divider.
+        painter.line_segment(
+            [Pos2::new(rect.left(), wave_top), Pos2::new(rect.right(), wave_top)],
+            Stroke::new(1.0, Color32::from_rgb(40, 40, 55)),
         );
         return;
     };
@@ -288,7 +312,7 @@ fn render_timeline(
     }
 
     let line_top    = rect.top() + 4.0;
-    let line_bottom = rect.bottom() - 4.0;
+    let line_bottom = marker_bottom - 4.0;
     let label_y     = rect.top() + 10.0;
     let ratio_y     = rect.top() + 28.0;
 
@@ -299,7 +323,6 @@ fn render_timeline(
 
     // Map a frequency to a [0,1] position along the timeline axis.
     // Log: equal pitch-distance = equal visual distance (octave-correct).
-    // Exp: exaggerates the lower end, compresses the upper.
     // Linear: proportional to raw Hz.
     let freq_to_t = |f: f32| -> f32 {
         match *timeline_scale {
@@ -346,6 +369,57 @@ fn render_timeline(
             Color32::from_rgb(160, 200, 255),
         );
     }
+
+    // --- Waveform display ---
+    // Divider between marker area and wave area.
+    painter.line_segment(
+        [Pos2::new(rect.left(), wave_top), Pos2::new(rect.right(), wave_top)],
+        Stroke::new(1.0, Color32::from_rgb(40, 40, 55)),
+    );
+
+    let wave_center_y = wave_top + wave_height * 0.5;
+    let wave_amplitude = wave_height * 0.42;
+
+    // Draw the 1:1 center line (fundamental axis).
+    painter.line_segment(
+        [Pos2::new(rect.left() + pad, wave_center_y), Pos2::new(rect.right() - pad, wave_center_y)],
+        Stroke::new(1.0, Color32::from_rgb(60, 60, 80)),
+    );
+
+    // Build the combined waveform. We sample over two full periods of the fundamental.
+    // Each active frequency contributes a sine wave at its ratio relative to fundamental.
+    let num_points = 512usize;
+    let wave_draw_left  = rect.left()  + pad;
+    let wave_draw_width = rect.width() - pad * 2.0;
+
+    // Use the held frequencies; fall back to just the current note if none held yet.
+    let freqs_to_draw: Vec<f32> = if !active_freqs.is_empty() {
+        active_freqs.to_vec()
+    } else {
+        vec![hz]
+    };
+
+    // Time window: two periods of the fundamental (440 Hz reference for display stability).
+    // We use the fundamental hz for the window so the 1:1 wave always shows cleanly.
+    let display_period = 1.0 / hz;
+    let t_total = display_period * 2.0;
+
+    let points: Vec<Pos2> = (0..num_points).map(|i| {
+        let t = i as f32 / (num_points - 1) as f32 * t_total;
+        let sample: f32 = freqs_to_draw.iter()
+            .map(|&f| (2.0 * std::f32::consts::PI * f * t).sin())
+            .sum::<f32>()
+            / freqs_to_draw.len() as f32;
+        let x = wave_draw_left + wave_draw_width * (i as f32 / (num_points - 1) as f32);
+        let y = wave_center_y - sample * wave_amplitude;
+        Pos2::new(x, y)
+    }).collect();
+
+    // Draw the waveform as a polyline.
+    painter.add(Shape::line(
+        points,
+        Stroke::new(1.5, Color32::from_rgb(100, 200, 160)),
+    ));
 }
 
 // ---------------------------------------------------------------------------
@@ -384,6 +458,7 @@ impl CommaApp {
                 if let Some((id, freq)) = hit {
                     self.audio.start_note(id, freq);
                     self.held_keys.insert(id);
+                    self.active_freqs.insert(id, freq);
                     self.pressed_key_id = Some(id);
                     self.current_freq = Some(freq);
                 }
@@ -394,12 +469,14 @@ impl CommaApp {
             if let Some(id) = self.pressed_key_id.take() {
                 self.audio.stop_note(id);
                 self.held_keys.remove(&id);
+                self.active_freqs.remove(&id);
             }
         }
 
         if !btn_down && !self.held_keys.is_empty() {
             for id in self.held_keys.drain() {
                 self.audio.stop_note(id);
+                self.active_freqs.remove(&id);
             }
             self.pressed_key_id = None;
         }
@@ -563,6 +640,7 @@ impl CommaApp {
                                     let id = lumatone_key_id(k.hand, k.index, k.section);
                                     self.audio.start_note(id, freq);
                                     self.held_keys.insert(id);
+                                    self.active_freqs.insert(id, freq);
                                     self.pressed_key_id = Some(id);
                                     self.current_freq = Some(freq);
                                     // In melodic mode, the played frequency becomes the new fundamental.
@@ -592,12 +670,14 @@ impl CommaApp {
                 if let Some(id) = self.pressed_key_id.take() {
                     self.audio.stop_note(id);
                     self.held_keys.remove(&id);
+                    self.active_freqs.remove(&id);
                 }
             }
 
             if !btn_down && !self.held_keys.is_empty() {
                 for id in self.held_keys.drain() {
                     self.audio.stop_note(id);
+                    self.active_freqs.remove(&id);
                 }
                 self.pressed_key_id = None;
             }
@@ -615,6 +695,7 @@ impl CommaApp {
                                     if let Some(freq) = key_frequency(k.ring, k.ratio, self.fundamental_hz) {
                                         self.audio.start_note(id, freq);
                                         self.kb_held_keys.insert(id);
+                                        self.active_freqs.insert(id, freq);
                                         self.current_freq = Some(freq);
                                         if self.melodic_mode {
                                             self.fundamental_hz = freq;
@@ -642,6 +723,7 @@ impl CommaApp {
                     } else {
                         self.audio.stop_note(id);
                         self.kb_held_keys.remove(&id);
+                        self.active_freqs.remove(&id);
                     }
                 }
             }

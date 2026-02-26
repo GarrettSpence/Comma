@@ -4,9 +4,8 @@ A just intonation digital keyboard
 
 ## todo
 - update how holding a note(s) is calculated
-- display shows our assigned ratios
-- keyboard thing for testing, map keys to keyboard
 - wave form display
+    - fix with better periodization
 - display 12tet relative notes on the grid
 - mutiple notes/harmonic
     - show lcd/mcd of frequencies/ratios being played
@@ -14,6 +13,8 @@ A just intonation digital keyboard
 - what are the essential ratios to have?
     - what ratios make the most sense harmonically
     - what ratios get us the closes to the current 12edo
+- consider also using the golden ratio as an interval lol
+    - both positive and negative
 
 ## Tech Stack
 - Rust with Cpal and Egui
@@ -22,14 +23,6 @@ A just intonation digital keyboard
 ## UI and Layout
 - Bosanquet-Wilson
 - "time/hertz line" to show the relative distance within 2:1 and 1:2 ratios
-
-# Todo
-- show ratios for 1:2 through 1:10, and the inverse
-- consider also using the golden ratio as an interval lol
-    - both positive and negative
-- create second keyboard mode that is just keys for the intervals, relative to the fundamental frequency
-    - ie, play an a (440), keys above and below are the ratios based off of 440
-    - then, have the next note played become the fundamental frequency, and have all of the notes above and below recalculate
 
 ## Issues to think about
 - How do chords work?
