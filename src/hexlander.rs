@@ -122,25 +122,27 @@ pub fn default_keyboard_map() -> HashMap<egui::Key, (u8, u8, Section)> {
     let mut m = HashMap::new();
 
     // Left hand — Main cluster (hand = 0)
-    m.insert(A,        (0,  0, Section::Main)); // center
-    m.insert(S,        (0,  1, Section::Main)); // ring1 E
-    m.insert(W,        (0,  2, Section::Main)); // ring1 NE
-    m.insert(Q,        (0,  3, Section::Main)); // ring1 NW
-    m.insert(Z,        (0,  4, Section::Main)); // ring1 W
+    m.insert(D,        (0,  0, Section::Main)); // center
+
+    m.insert(V,        (0,  1, Section::Main)); // ring1 E
+    m.insert(R,        (0,  2, Section::Main)); // ring1 NE
+    m.insert(E,        (0,  3, Section::Main)); // ring1 NW
+    m.insert(W,        (0,  4, Section::Main)); // ring1 W
     m.insert(X,        (0,  5, Section::Main)); // ring1 SW
-    m.insert(D,        (0,  6, Section::Main)); // ring1 SE
+    m.insert(C,        (0,  6, Section::Main)); // ring1 SE
+
     m.insert(F,        (0,  7, Section::Main)); // ring2 E+E
-    m.insert(R,        (0,  8, Section::Main)); // ring2 E+NE
-    m.insert(Num4,     (0,  9, Section::Main)); // ring2 NE+NE
-    m.insert(Num3,     (0, 10, Section::Main)); // ring2 NE+NW
-    m.insert(Num2,     (0, 11, Section::Main)); // ring2 NW+NW
-    m.insert(Num1,     (0, 12, Section::Main)); // ring2 NW+W
-    m.insert(Backtick, (0, 13, Section::Main)); // ring2 W+W
-    m.insert(Tab,      (0, 14, Section::Main)); // ring2 W+SW
-    // index 15 (SW+SW) intentionally unbound
-    m.insert(V,        (0, 16, Section::Main)); // ring2 SW+SE
-    m.insert(C,        (0, 17, Section::Main)); // ring2 SE+SE
-    m.insert(E,        (0, 18, Section::Main)); // ring2 SE+E
+    m.insert(G,        (0,  8, Section::Main)); // ring2 E+NE
+    m.insert(T,        (0,  9, Section::Main)); // ring2 NE+NE
+    m.insert(Num4,     (0, 10, Section::Main)); // ring2 NE+NW
+    m.insert(Num3,     (0, 11, Section::Main)); // ring2 NW+NW
+    m.insert(Num2,     (0, 12, Section::Main)); // ring2 NW+W
+    m.insert(S,        (0, 13, Section::Main)); // ring2 W+W
+    m.insert(A,        (0, 14, Section::Main)); // ring2 W+SW
+    m.insert(Z,        (0, 15, Section::Main)); // ring2 SW+SW
+    m.insert(Equals,   (0, 16, Section::Main)); // ring2 SW+SE
+    m.insert(ArrowLeft,        (0, 17, Section::Main)); // ring2 SE+SE
+    m.insert(ArrowRight,        (0, 18, Section::Main)); // ring2 SE+E
 
     // Right hand — Main cluster (hand = 1)
     m.insert(L,            (1,  0, Section::Main)); // center

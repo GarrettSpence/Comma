@@ -5,6 +5,7 @@ A just intonation digital keyboard
 ## todo
 - mutiple notes/harmonic
     - show lcd/mcd of frequencies/ratios being played
+- harmonic/fundamental lock hold, which keeps the fundamental at the current/last played frequency
 - determine number of keys
 - what are the essential ratios to have?
     - what ratios make the most sense harmonically
@@ -67,3 +68,8 @@ A just intonation digital keyboard
 - https://en.wikipedia.org/wiki/Just_intonation
 - https://music.stackexchange.com/questions/7986/why-is-just-intonation-impractical
 - https://en.wikipedia.org/wiki/Pythagorean_tuning
+
+
+# General System Design Notes
+- why do we need to define and remain in a key signature?
+- why is our scale defined off of our key and not of our recent/relevant notes?

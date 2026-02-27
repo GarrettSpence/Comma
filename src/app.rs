@@ -30,6 +30,17 @@ pub enum EdoOverlay {
     Edo31,
 }
 
+/// Which polyphonic relationship display is active in the wave area / timeline.
+#[derive(Clone, Copy, PartialEq)]
+pub enum HarmonyDisplay {
+    None,
+    ActiveMarkers,  // Option 1: orange ticks for held notes on the frequency axis
+    OvertonePanel,  // Option 2: harmonic partial bars per voice (replaces waveform)
+    IntervalHud,    // Option 3: pairwise interval ratios in a HUD
+    Lattice,        // Option 4: prime lattice (stub — coming soon)
+    BeatFrequency,  // Option 5: beat Hz + consonance score HUD
+}
+
 pub struct CommaApp {
     pub layout: KeyboardLayout,
     pub hexlander: HexlanderLayout,
@@ -62,6 +73,8 @@ pub struct CommaApp {
     timeline_scale: TimelineScale,
     /// Which EDO grid to overlay on the timeline marker area.
     edo_overlay: EdoOverlay,
+    /// Which polyphonic relationship display is active.
+    harmony_display: HarmonyDisplay,
     /// True while waiting for the user to press a physical key to bind to the
     /// currently selected hex key in edit mode.
     awaiting_keyboard_bind: bool,
@@ -98,6 +111,7 @@ impl CommaApp {
             awaiting_keyboard_bind: false,
             kb_held_keys: HashSet::new(),
             active_freqs: HashMap::new(),
+            harmony_display: HarmonyDisplay::None,
         }
     }
 }
@@ -117,6 +131,7 @@ impl eframe::App for CommaApp {
         let melodic_mode = self.melodic_mode;
         let timeline_scale = &mut self.timeline_scale;
         let edo_overlay = &mut self.edo_overlay;
+        let harmony_display = &mut self.harmony_display;
         // Collect unique user-assigned ratios from all Main keys.
         let mut assigned_ratios: Vec<(u32, u32)> = self.hexlander.keys.iter()
             .filter(|k| k.section == crate::hexlander::Section::Main)
@@ -134,7 +149,7 @@ impl eframe::App for CommaApp {
         egui::TopBottomPanel::top("timeline_panel")
             .exact_height(half_height)
             .show(ctx, |ui| {
-                render_timeline(ui, current_freq, &assigned_ratios, &active_freq_list, timeline_scale, edo_overlay, mode, edit_mode, selected_key, ratio_input, ratio_error, selected_thumb, melodic_mode);
+                render_timeline(ui, current_freq, &assigned_ratios, &active_freq_list, timeline_scale, edo_overlay, harmony_display, mode, edit_mode, selected_key, ratio_input, ratio_error, selected_thumb, melodic_mode);
             });
 
         // Bottom half — the active keyboard layout.
@@ -184,6 +199,7 @@ fn render_timeline(
     active_freqs: &[f32],
     timeline_scale: &mut TimelineScale,
     edo_overlay: &mut EdoOverlay,
+    harmony_display: &mut HarmonyDisplay,
     mode: &mut LayoutMode,
     edit_mode: &mut bool,
     selected_key: &mut Option<(u8, u8)>,
@@ -286,10 +302,42 @@ fn render_timeline(
         }
     }
 
-    // --- Edit keys button (only shown in Hexlander mode, left of EDO button) ---
+    // --- Harmony display cycle button (left of EDO button) ---
+    let harmony_right = edo_right - 80.0 - 8.0;
+    {
+        let harmony_label = match *harmony_display {
+            HarmonyDisplay::None          => "Harmony: Off",
+            HarmonyDisplay::ActiveMarkers => "Harmony: Marks",
+            HarmonyDisplay::OvertonePanel => "Harmony: Parts",
+            HarmonyDisplay::IntervalHud   => "Harmony: Intv",
+            HarmonyDisplay::Lattice       => "Harmony: Latt",
+            HarmonyDisplay::BeatFrequency => "Harmony: Beat",
+        };
+        let harm_size = egui::vec2(115.0, 26.0);
+        let harm_pos = egui::pos2(harmony_right - harm_size.x, rect.top() + 10.0);
+        let harm_rect = egui::Rect::from_min_size(harm_pos, harm_size);
+        let harm_active = *harmony_display != HarmonyDisplay::None;
+        if ui.put(
+            harm_rect,
+            egui::Button::new(egui::RichText::new(harmony_label).size(12.0))
+                .fill(if harm_active { Color32::from_rgb(30, 45, 35) } else { Color32::from_rgb(22, 30, 25) })
+                .stroke(Stroke::new(1.0, if harm_active { Color32::from_rgb(80, 200, 120) } else { Color32::from_rgb(50, 100, 70) })),
+        ).clicked() {
+            *harmony_display = match *harmony_display {
+                HarmonyDisplay::None          => HarmonyDisplay::ActiveMarkers,
+                HarmonyDisplay::ActiveMarkers => HarmonyDisplay::OvertonePanel,
+                HarmonyDisplay::OvertonePanel => HarmonyDisplay::IntervalHud,
+                HarmonyDisplay::IntervalHud   => HarmonyDisplay::Lattice,
+                HarmonyDisplay::Lattice       => HarmonyDisplay::BeatFrequency,
+                HarmonyDisplay::BeatFrequency => HarmonyDisplay::None,
+            };
+        }
+    }
+
+    // --- Edit keys button (only shown in Hexlander mode, left of Harmony button) ---
     if *mode == LayoutMode::Hexlander {
         let edit_size = egui::vec2(100.0, 26.0);
-        let edit_pos = egui::pos2(edo_right - 80.0 - 8.0 - edit_size.x, rect.top() + 10.0);
+        let edit_pos = egui::pos2(harmony_right - 115.0 - 8.0 - edit_size.x, rect.top() + 10.0);
         let edit_rect = egui::Rect::from_min_size(edit_pos, edit_size);
 
         let edit_label = if *edit_mode { "Done editing" } else { "Edit keys" };
@@ -697,6 +745,71 @@ fn render_timeline(
         );
     }
 
+    // --- Option 1: Active Markers — orange ticks + ratio labels for held notes ---
+    if *harmony_display == HarmonyDisplay::ActiveMarkers && !active_freqs.is_empty() {
+        // Collect (x, label, hz_value) for each held frequency.
+        let mut held_markers: Vec<(f32, String, f32)> = active_freqs.iter().map(|&f| {
+            let t = freq_to_t(f).clamp(0.0, 1.0);
+            let x = draw_left + draw_width * t;
+            let ratio_val = f / hz;
+            let label = if (ratio_val - 1.0).abs() < 0.001 {
+                "1:1".to_string()
+            } else {
+                let (p, q) = best_rational(ratio_val, 0.01, 64);
+                format!("{}:{}", p, q)
+            };
+            (x, label, f)
+        }).collect();
+        held_markers.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+
+        // Stagger labels into two rows to avoid overlap (same logic as existing markers).
+        let label_min_gap = 50.0_f32;
+        let mut last_x_row = [f32::NEG_INFINITY, f32::NEG_INFINITY];
+        let mut row_assign: Vec<u8> = vec![0; held_markers.len()];
+        for (i, (x, _, _)) in held_markers.iter().enumerate() {
+            let preferred: u8 = if last_x_row[0] <= last_x_row[1] { 0 } else { 1 };
+            let other: u8 = 1 - preferred;
+            let row = if x - last_x_row[preferred as usize] >= label_min_gap { preferred }
+                      else if x - last_x_row[other as usize] >= label_min_gap { other }
+                      else { preferred };
+            row_assign[i] = row;
+            last_x_row[row as usize] = *x;
+        }
+
+        for (i, (x, label, f_held)) in held_markers.iter().enumerate() {
+            let tick_color = Color32::from_rgb(255, 160, 60);
+            // Tall tick spanning both label rows down to piano top.
+            painter.line_segment(
+                [Pos2::new(*x, row_a_y - 4.0), Pos2::new(*x, piano_top)],
+                Stroke::new(1.5, tick_color),
+            );
+            // Small triangle pointer at piano top.
+            let tri_pts = vec![
+                Pos2::new(*x - 5.0, piano_top - 8.0),
+                Pos2::new(*x + 5.0, piano_top - 8.0),
+                Pos2::new(*x, piano_top),
+            ];
+            painter.add(Shape::convex_polygon(tri_pts, tick_color, Stroke::NONE));
+
+            let label_row_y = if row_assign[i] == 0 { row_a_y } else { row_b_y };
+            let text_align = egui::Align2::CENTER_TOP;
+            painter.text(
+                Pos2::new(*x, label_row_y),
+                text_align,
+                label,
+                FontId::proportional(12.0),
+                tick_color,
+            );
+            painter.text(
+                Pos2::new(*x, label_row_y + 14.0),
+                text_align,
+                format!("{:.1}Hz", f_held),
+                FontId::proportional(9.0),
+                Color32::from_rgb(200, 120, 40),
+            );
+        }
+    }
+
     // --- Waveform display ---
     // Divider between marker area and wave area.
     painter.line_segment(
@@ -706,47 +819,305 @@ fn render_timeline(
 
     let wave_center_y = wave_top + wave_height * 0.5;
     let wave_amplitude = wave_height * 0.42;
-
-    // Draw the 1:1 center line (fundamental axis).
-    painter.line_segment(
-        [Pos2::new(rect.left() + pad, wave_center_y), Pos2::new(rect.right() - pad, wave_center_y)],
-        Stroke::new(1.0, Color32::from_rgb(60, 60, 80)),
-    );
-
-    // Build the combined waveform. We sample over two full periods of the fundamental.
-    // Each active frequency contributes a sine wave at its ratio relative to fundamental.
-    let num_points = 512usize;
     let wave_draw_left  = rect.left()  + pad;
     let wave_draw_width = rect.width() - pad * 2.0;
 
-    // Use the held frequencies; fall back to just the current note if none held yet.
-    let freqs_to_draw: Vec<f32> = if !active_freqs.is_empty() {
-        active_freqs.to_vec()
-    } else {
-        vec![hz]
-    };
+    match harmony_display {
+        // ----------------------------------------------------------------
+        // Option 2: Overtone Panel — harmonic partial bars per voice
+        // ----------------------------------------------------------------
+        HarmonyDisplay::OvertonePanel => {
+            // Voice colours: orange, cyan, green, magenta, yellow.
+            const VOICE_COLORS: [Color32; 5] = [
+                Color32::from_rgb(255, 160, 60),
+                Color32::from_rgb(60, 220, 220),
+                Color32::from_rgb(80, 220, 100),
+                Color32::from_rgb(200, 80, 220),
+                Color32::from_rgb(220, 220, 60),
+            ];
+            const NUM_PARTIALS: u32 = 8;
+            let bar_h = wave_height * 0.55;
+            let bar_top = wave_top + (wave_height - bar_h) * 0.5;
+            let bar_bottom = bar_top + bar_h;
+            let voices: Vec<f32> = if !active_freqs.is_empty() {
+                active_freqs.to_vec()
+            } else {
+                vec![hz]
+            };
 
-    // Fixed time window of ~20ms — an oscilloscope-style time base.
-    // This way 440 Hz shows ~8.8 cycles, 880 Hz shows ~17.6, and the composite
-    // of two frequencies looks correct relative to each other.
-    let t_total = 0.020_f32;
+            // Collect all (x, partial_idx, voice_idx) within view.
+            let mut all_bars: Vec<(f32, u32, usize)> = Vec::new();
+            for (vi, &f) in voices.iter().enumerate() {
+                for k in 1..=NUM_PARTIALS {
+                    let pf = f * k as f32;
+                    if pf >= min_freq && pf <= max_freq {
+                        let x = draw_left + draw_width * freq_to_t(pf).clamp(0.0, 1.0);
+                        all_bars.push((x, k, vi));
+                    }
+                }
+            }
 
-    let points: Vec<Pos2> = (0..num_points).map(|i| {
-        let t = i as f32 / (num_points - 1) as f32 * t_total;
-        let sample: f32 = freqs_to_draw.iter()
-            .map(|&f| (2.0 * std::f32::consts::PI * f * t).sin())
-            .sum::<f32>()
-            / freqs_to_draw.len() as f32;
-        let x = wave_draw_left + wave_draw_width * (i as f32 / (num_points - 1) as f32);
-        let y = wave_center_y - sample * wave_amplitude;
-        Pos2::new(x, y)
-    }).collect();
+            // Find coincident partials (within 2% in frequency).
+            let mut coincident_xs: Vec<f32> = Vec::new();
+            if voices.len() >= 2 {
+                for (vi_a, &fa) in voices.iter().enumerate() {
+                    for (vi_b, &fb) in voices.iter().enumerate() {
+                        if vi_b <= vi_a { continue; }
+                        for ka in 1..=NUM_PARTIALS {
+                            for kb in 1..=NUM_PARTIALS {
+                                let pa = fa * ka as f32;
+                                let pb = fb * kb as f32;
+                                if (pa - pb).abs() / pa < 0.02
+                                    && pa >= min_freq && pa <= max_freq
+                                {
+                                    let x = draw_left + draw_width * freq_to_t(pa).clamp(0.0, 1.0);
+                                    coincident_xs.push(x);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
-    // Draw the waveform as a polyline.
-    painter.add(Shape::line(
-        points,
-        Stroke::new(1.5, Color32::from_rgb(100, 200, 160)),
-    ));
+            // Draw bars.
+            for (x, k, vi) in &all_bars {
+                let color = VOICE_COLORS[vi % VOICE_COLORS.len()];
+                let w = if *k == 1 { 3.0_f32 } else { 2.0_f32 };
+                painter.line_segment(
+                    [Pos2::new(*x, bar_bottom), Pos2::new(*x, bar_top)],
+                    Stroke::new(w, color),
+                );
+                // Partial index label above bar.
+                painter.text(
+                    Pos2::new(*x, bar_top - 3.0),
+                    egui::Align2::CENTER_BOTTOM,
+                    format!("{}", k),
+                    FontId::proportional(9.0),
+                    color,
+                );
+            }
+
+            // Highlight coincident partials.
+            for x in &coincident_xs {
+                let cx = *x;
+                let cy = bar_top + bar_h * 0.5;
+                painter.circle(
+                    Pos2::new(cx, cy),
+                    8.0,
+                    Color32::from_rgba_premultiplied(255, 255, 100, 60),
+                    Stroke::new(1.5, Color32::from_rgb(255, 240, 80)),
+                );
+                painter.text(
+                    Pos2::new(cx, bar_top - 14.0),
+                    egui::Align2::CENTER_BOTTOM,
+                    "=",
+                    FontId::proportional(10.0),
+                    Color32::from_rgb(255, 240, 80),
+                );
+            }
+
+            // Legend: one dot + label per voice.
+            for (vi, &f) in voices.iter().enumerate() {
+                let color = VOICE_COLORS[vi % VOICE_COLORS.len()];
+                let lx = wave_draw_left + 8.0 + vi as f32 * 90.0;
+                let ly = bar_bottom + 6.0;
+                painter.circle_filled(Pos2::new(lx, ly + 5.0), 4.0, color);
+                painter.text(
+                    Pos2::new(lx + 8.0, ly),
+                    egui::Align2::LEFT_TOP,
+                    format!("{:.1}Hz", f),
+                    FontId::proportional(10.0),
+                    color,
+                );
+            }
+        }
+
+        // ----------------------------------------------------------------
+        // Option 3: Interval HUD — pairwise ratio labels
+        // ----------------------------------------------------------------
+        HarmonyDisplay::IntervalHud => {
+            let hud_x = wave_draw_left + 8.0;
+            let mut hud_y = wave_top + 8.0;
+            let line_h = 16.0_f32;
+
+            if active_freqs.len() < 2 {
+                painter.text(
+                    Pos2::new(hud_x, hud_y),
+                    egui::Align2::LEFT_TOP,
+                    "hold 2+ notes for interval",
+                    FontId::proportional(11.0),
+                    Color32::from_rgb(90, 90, 110),
+                );
+            } else {
+                // Sort frequencies so pairs are always low:high.
+                let mut sorted = active_freqs.to_vec();
+                sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                let mut pair_count = 0;
+                'outer: for i in 0..sorted.len() {
+                    for j in (i + 1)..sorted.len() {
+                        if pair_count >= 4 { break 'outer; }
+                        let fa = sorted[i];
+                        let fb = sorted[j];
+                        let ratio = fb / fa;
+                        let (p, q) = best_rational(ratio, 0.02, 64);
+                        let line = format!(
+                            "{:.1}Hz : {:.1}Hz  =  {}:{}",
+                            fa, fb, p, q
+                        );
+                        painter.text(
+                            Pos2::new(hud_x, hud_y),
+                            egui::Align2::LEFT_TOP,
+                            &line,
+                            FontId::proportional(11.0),
+                            Color32::from_rgb(200, 230, 255),
+                        );
+                        hud_y += line_h;
+                        pair_count += 1;
+                    }
+                }
+            }
+
+            // Also draw the center line and waveform underneath the HUD.
+            painter.line_segment(
+                [Pos2::new(wave_draw_left, wave_center_y), Pos2::new(wave_draw_left + wave_draw_width, wave_center_y)],
+                Stroke::new(1.0, Color32::from_rgb(60, 60, 80)),
+            );
+            let freqs_to_draw: Vec<f32> = if !active_freqs.is_empty() { active_freqs.to_vec() } else { vec![hz] };
+            let t_total = 0.020_f32;
+            let points: Vec<Pos2> = (0..512usize).map(|i| {
+                let t = i as f32 / 511.0 * t_total;
+                let sample = freqs_to_draw.iter().map(|&f| (2.0 * std::f32::consts::PI * f * t).sin()).sum::<f32>() / freqs_to_draw.len() as f32;
+                Pos2::new(wave_draw_left + wave_draw_width * (i as f32 / 511.0), wave_center_y - sample * wave_amplitude)
+            }).collect();
+            painter.add(Shape::line(points, Stroke::new(1.5, Color32::from_rgb(100, 200, 160))));
+        }
+
+        // ----------------------------------------------------------------
+        // Option 4: Lattice — stub placeholder
+        // ----------------------------------------------------------------
+        HarmonyDisplay::Lattice => {
+            painter.text(
+                Pos2::new(rect.center().x, wave_center_y - 10.0),
+                egui::Align2::CENTER_CENTER,
+                "Lattice view",
+                FontId::proportional(16.0),
+                Color32::from_rgb(120, 140, 180),
+            );
+            painter.text(
+                Pos2::new(rect.center().x, wave_center_y + 12.0),
+                egui::Align2::CENTER_CENTER,
+                "coming soon",
+                FontId::proportional(11.0),
+                Color32::from_rgb(70, 80, 100),
+            );
+        }
+
+        // ----------------------------------------------------------------
+        // Option 5: Beat Frequency HUD — beat Hz + consonance score
+        // ----------------------------------------------------------------
+        HarmonyDisplay::BeatFrequency => {
+            let hud_x = wave_draw_left + 8.0;
+            let mut hud_y = wave_top + 8.0;
+            let line_h = 16.0_f32;
+
+            if active_freqs.len() < 2 {
+                painter.text(
+                    Pos2::new(hud_x, hud_y),
+                    egui::Align2::LEFT_TOP,
+                    "hold 2+ notes for beat frequency",
+                    FontId::proportional(11.0),
+                    Color32::from_rgb(90, 90, 110),
+                );
+            } else {
+                let mut sorted = active_freqs.to_vec();
+                sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                let mut pair_count = 0;
+                'outer2: for i in 0..sorted.len() {
+                    for j in (i + 1)..sorted.len() {
+                        if pair_count >= 4 { break 'outer2; }
+                        let fa = sorted[i];
+                        let fb = sorted[j];
+                        let beat = (fb - fa).abs();
+                        let ratio = fb / fa;
+                        let (p, q) = best_rational(ratio, 0.02, 64);
+                        let score = 1.0_f32 / (p * q) as f32;
+                        let score_color = if score > 0.1 {
+                            Color32::from_rgb(80, 220, 120)   // simple ratio — green
+                        } else if score > 0.02 {
+                            Color32::from_rgb(220, 200, 60)   // moderate — yellow
+                        } else {
+                            Color32::from_rgb(220, 80, 80)    // complex — red
+                        };
+                        let line = format!(
+                            "{:.1}Hz : {:.1}Hz  beat {:.2}Hz  {}:{} (score {:.3})",
+                            fa, fb, beat, p, q, score
+                        );
+                        painter.text(
+                            Pos2::new(hud_x, hud_y),
+                            egui::Align2::LEFT_TOP,
+                            &line,
+                            FontId::proportional(11.0),
+                            score_color,
+                        );
+                        hud_y += line_h;
+                        pair_count += 1;
+                    }
+                }
+            }
+
+            // Waveform underneath.
+            painter.line_segment(
+                [Pos2::new(wave_draw_left, wave_center_y), Pos2::new(wave_draw_left + wave_draw_width, wave_center_y)],
+                Stroke::new(1.0, Color32::from_rgb(60, 60, 80)),
+            );
+            let freqs_to_draw: Vec<f32> = if !active_freqs.is_empty() { active_freqs.to_vec() } else { vec![hz] };
+            let t_total = 0.020_f32;
+            let points: Vec<Pos2> = (0..512usize).map(|i| {
+                let t = i as f32 / 511.0 * t_total;
+                let sample = freqs_to_draw.iter().map(|&f| (2.0 * std::f32::consts::PI * f * t).sin()).sum::<f32>() / freqs_to_draw.len() as f32;
+                Pos2::new(wave_draw_left + wave_draw_width * (i as f32 / 511.0), wave_center_y - sample * wave_amplitude)
+            }).collect();
+            painter.add(Shape::line(points, Stroke::new(1.5, Color32::from_rgb(100, 200, 160))));
+        }
+
+        // ----------------------------------------------------------------
+        // Default (None or ActiveMarkers): original waveform display
+        // ActiveMarkers draws its overlays above; waveform still shows here.
+        // ----------------------------------------------------------------
+        HarmonyDisplay::None | HarmonyDisplay::ActiveMarkers => {
+            // Draw the 1:1 center line (fundamental axis).
+            painter.line_segment(
+                [Pos2::new(wave_draw_left, wave_center_y), Pos2::new(wave_draw_left + wave_draw_width, wave_center_y)],
+                Stroke::new(1.0, Color32::from_rgb(60, 60, 80)),
+            );
+
+            // Use the held frequencies; fall back to just the current note if none held yet.
+            let freqs_to_draw: Vec<f32> = if !active_freqs.is_empty() {
+                active_freqs.to_vec()
+            } else {
+                vec![hz]
+            };
+
+            // Fixed time window of ~20ms — an oscilloscope-style time base.
+            let t_total = 0.020_f32;
+
+            let points: Vec<Pos2> = (0..512usize).map(|i| {
+                let t = i as f32 / 511.0 * t_total;
+                let sample: f32 = freqs_to_draw.iter()
+                    .map(|&f| (2.0 * std::f32::consts::PI * f * t).sin())
+                    .sum::<f32>()
+                    / freqs_to_draw.len() as f32;
+                let x = wave_draw_left + wave_draw_width * (i as f32 / 511.0);
+                let y = wave_center_y - sample * wave_amplitude;
+                Pos2::new(x, y)
+            }).collect();
+
+            painter.add(Shape::line(
+                points,
+                Stroke::new(1.5, Color32::from_rgb(100, 200, 160)),
+            ));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1016,16 +1387,19 @@ impl CommaApp {
                     if pressed {
                         match section {
                             Section::Main => {
-                                if let Some(k) = self.hexlander.keys.iter()
-                                    .find(|k| k.hand == hand && k.index == index && k.section == Section::Main)
-                                {
-                                    if let Some(freq) = key_frequency(k.ring, k.ratio, self.fundamental_hz) {
-                                        self.audio.start_note(id, freq);
-                                        self.kb_held_keys.insert(id);
-                                        self.active_freqs.insert(id, freq);
-                                        self.current_freq = Some(freq);
-                                        if self.melodic_mode {
-                                            self.fundamental_hz = freq;
+                                // Skip key-repeat events for already-held keys.
+                                if !self.kb_held_keys.contains(&id) {
+                                    if let Some(k) = self.hexlander.keys.iter()
+                                        .find(|k| k.hand == hand && k.index == index && k.section == Section::Main)
+                                    {
+                                        if let Some(freq) = key_frequency(k.ring, k.ratio, self.fundamental_hz) {
+                                            self.audio.start_note(id, freq);
+                                            self.kb_held_keys.insert(id);
+                                            self.active_freqs.insert(id, freq);
+                                            self.current_freq = Some(freq);
+                                            if self.melodic_mode {
+                                                self.fundamental_hz = freq;
+                                            }
                                         }
                                     }
                                 }
@@ -1175,6 +1549,7 @@ impl CommaApp {
 
                 let mut set_clicked = false;
                 let mut clear_clicked = false;
+                let mut reset_kb_clicked = false;
 
                 egui::Window::new(&win_title)
                     .id(egui::Id::new("key_edit_popup"))
@@ -1224,6 +1599,20 @@ impl CommaApp {
                         } else if ui.button("Bind key…").clicked() {
                             self.awaiting_keyboard_bind = true;
                         }
+
+                        ui.separator();
+
+                        if ui.add(
+                            egui::Button::new(
+                                egui::RichText::new("Reset all key bindings to defaults")
+                                    .size(11.0)
+                                    .color(Color32::from_rgb(220, 140, 60)),
+                            )
+                            .fill(Color32::from_rgb(40, 25, 10))
+                            .stroke(Stroke::new(1.0, Color32::from_rgb(160, 90, 30))),
+                        ).clicked() {
+                            reset_kb_clicked = true;
+                        }
                     });
 
                 if set_clicked {
@@ -1253,6 +1642,12 @@ impl CommaApp {
                     self.ratio_error = None;
                     crate::config::save(&self.hexlander);
                 }
+
+                if reset_kb_clicked {
+                    self.hexlander.keyboard_map = crate::hexlander::default_keyboard_map();
+                    self.awaiting_keyboard_bind = false;
+                    crate::config::save(&self.hexlander);
+                }
             }
 
             // --- Thumb edit popup ---
@@ -1269,6 +1664,7 @@ impl CommaApp {
 
                 let mut set_clicked = false;
                 let mut clear_clicked = false;
+                let mut reset_kb_clicked = false;
 
                 egui::Window::new(&win_title)
                     .id(egui::Id::new("thumb_edit_popup"))
@@ -1327,6 +1723,20 @@ impl CommaApp {
                         } else if ui.button("Bind key…").clicked() {
                             self.awaiting_keyboard_bind = true;
                         }
+
+                        ui.separator();
+
+                        if ui.add(
+                            egui::Button::new(
+                                egui::RichText::new("Reset all key bindings to defaults")
+                                    .size(11.0)
+                                    .color(Color32::from_rgb(220, 140, 60)),
+                            )
+                            .fill(Color32::from_rgb(40, 25, 10))
+                            .stroke(Stroke::new(1.0, Color32::from_rgb(160, 90, 30))),
+                        ).clicked() {
+                            reset_kb_clicked = true;
+                        }
                     });
 
                 if set_clicked {
@@ -1347,6 +1757,12 @@ impl CommaApp {
                         k.action = None;
                     }
                     self.thumb_action_selection = None;
+                    crate::config::save(&self.hexlander);
+                }
+
+                if reset_kb_clicked {
+                    self.hexlander.keyboard_map = crate::hexlander::default_keyboard_map();
+                    self.awaiting_keyboard_bind = false;
                     crate::config::save(&self.hexlander);
                 }
             }
