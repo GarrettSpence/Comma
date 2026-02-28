@@ -5,18 +5,31 @@ A just intonation digital keyboard
 ## todo
 - mutiple notes/harmonic
     - show lcd/mcd of frequencies/ratios being played
-- harmonic/fundamental lock hold, which keeps the fundamental at the current/last played frequency
+    - well, gcd makes more sense? greatest common divisor
+    - have distinct color for each note played, based on hand
+    - ie follow green color scheme for left, blue for right, etc
+    - then show/highlight any ratios that match up between the played frequencies from the available ratios that are normally being used in the display (like the ones being pulled from the keys)
+- keyboard 12edo display should show full 184 keys of piano
+    - or have a toggle that shows full board vs 1 octave vs 2 octave vs range from set keys
 - determine number of keys
 - what are the essential ratios to have?
     - what ratios make the most sense harmonically
     - what ratios get us the closes to the current 12edo
 - consider also using the golden ratio as an interval lol
     - both positive and negative
+- default ratios
+    - presets with a variety of preset ratios
+    - toggle between defaults
+- ability to save named ratio presets
+- convert to plugin for ableton?
+    - how do plugins function with direct frequencies
+- make repo readable and move to github
 - hardware
     - cheapest pcb or self contained device
     - types of pressure sensitive keys to use
     - onboard sound?
 - ratios don't exactly line up when in linear mode with the keyboard
+
 ## Tech Stack
 - Rust with Cpal and Egui
 - eframe

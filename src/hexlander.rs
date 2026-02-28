@@ -13,12 +13,16 @@ pub enum Section {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ThumbAction {
     MelodicModeToggle,
+    /// Hold to invert the current mode: in melodic mode the fundamental is frozen;
+    /// in harmonic mode the fundamental tracks played notes. Releases on key-up.
+    FundamentalLock,
 }
 
 impl ThumbAction {
     pub fn label(self) -> &'static str {
         match self {
             ThumbAction::MelodicModeToggle => "Melodic mode toggle",
+            ThumbAction::FundamentalLock   => "Fundamental lock (hold)",
         }
     }
 
@@ -26,18 +30,23 @@ impl ThumbAction {
     pub fn to_str(self) -> &'static str {
         match self {
             ThumbAction::MelodicModeToggle => "MelodicModeToggle",
+            ThumbAction::FundamentalLock   => "FundamentalLock",
         }
     }
 
     pub fn from_str(s: &str) -> Option<ThumbAction> {
         match s {
             "MelodicModeToggle" => Some(ThumbAction::MelodicModeToggle),
+            "FundamentalLock"   => Some(ThumbAction::FundamentalLock),
             _ => None,
         }
     }
 }
 
-pub const ALL_THUMB_ACTIONS: &[ThumbAction] = &[ThumbAction::MelodicModeToggle];
+pub const ALL_THUMB_ACTIONS: &[ThumbAction] = &[
+    ThumbAction::MelodicModeToggle,
+    ThumbAction::FundamentalLock,
+];
 
 /// A single hex key in the Hexlander-style dual-hand layout.
 #[derive(Clone)]
@@ -73,17 +82,60 @@ pub fn key_map_id(hand: u8, index: u8) -> String {
 // Keyboard binding helpers
 // ---------------------------------------------------------------------------
 
-/// Serialize an egui::Key to its serde string name (e.g. "A", "Space").
-pub fn key_to_str(k: egui::Key) -> String {
-    serde_json::to_string(&k)
-        .unwrap_or_default()
-        .trim_matches('"')
-        .to_owned()
+/// A physical key that can be bound to a Hexlander hex key.
+/// Extends `egui::Key` with modifier keys that egui does not represent in its Key enum.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum PhysicalKey {
+    Key(egui::Key),
+    Shift,
+    Ctrl,
+    Alt,
+}
+
+impl PhysicalKey {
+    /// Stable string representation used for JSON persistence.
+    pub fn to_str(self) -> String {
+        match self {
+            PhysicalKey::Shift => "Shift".to_owned(),
+            PhysicalKey::Ctrl  => "Ctrl".to_owned(),
+            PhysicalKey::Alt   => "Alt".to_owned(),
+            PhysicalKey::Key(k) => {
+                serde_json::to_string(&k)
+                    .unwrap_or_default()
+                    .trim_matches('"')
+                    .to_owned()
+            }
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<PhysicalKey> {
+        match s {
+            "Shift" => Some(PhysicalKey::Shift),
+            "Ctrl"  => Some(PhysicalKey::Ctrl),
+            "Alt"   => Some(PhysicalKey::Alt),
+            other   => {
+                serde_json::from_str::<egui::Key>(&format!("\"{}\"", other))
+                    .ok()
+                    .map(PhysicalKey::Key)
+            }
+        }
+    }
+
+    /// Human-readable label shown in the edit popup.
+    pub fn display_name(self) -> String {
+        match self {
+            PhysicalKey::Shift  => "Shift".to_owned(),
+            PhysicalKey::Ctrl   => "Ctrl".to_owned(),
+            PhysicalKey::Alt    => "Alt".to_owned(),
+            PhysicalKey::Key(k) => format!("{:?}", k),
+        }
+    }
 }
 
 /// Deserialize an egui::Key from its serde string name.
+/// Used in config migration for old save files that predate PhysicalKey.
 pub fn key_from_str(s: &str) -> Option<egui::Key> {
-    serde_json::from_str(&format!("\"{}\"", s)).ok()
+    serde_json::from_str::<egui::Key>(&format!("\"{}\"", s)).ok()
 }
 
 /// Encode a keyboard-map value as "hand:index:section".
@@ -117,59 +169,62 @@ pub fn parse_hexlander_kb_str(s: &str) -> Option<(u8, u8, Section)> {
 
 /// Returns the default QWERTY keyboard map for the Hexlander layout.
 /// Maps physical keys to (hand, index, section) tuples.
-pub fn default_keyboard_map() -> HashMap<egui::Key, (u8, u8, Section)> {
+pub fn default_keyboard_map() -> HashMap<PhysicalKey, (u8, u8, Section)> {
     use egui::Key::*;
-    let mut m = HashMap::new();
+    let mut m: HashMap<PhysicalKey, (u8, u8, Section)> = HashMap::new();
+    macro_rules! k {
+        ($key:expr) => { PhysicalKey::Key($key) };
+    }
 
     // Left hand — Main cluster (hand = 0)
-    m.insert(D,        (0,  0, Section::Main)); // center
+    m.insert(k!(D),        (0,  0, Section::Main)); // center
 
-    m.insert(V,        (0,  1, Section::Main)); // ring1 E
-    m.insert(R,        (0,  2, Section::Main)); // ring1 NE
-    m.insert(E,        (0,  3, Section::Main)); // ring1 NW
-    m.insert(W,        (0,  4, Section::Main)); // ring1 W
-    m.insert(X,        (0,  5, Section::Main)); // ring1 SW
-    m.insert(C,        (0,  6, Section::Main)); // ring1 SE
+    m.insert(k!(V),        (0,  1, Section::Main)); // ring1 E
+    m.insert(k!(R),        (0,  2, Section::Main)); // ring1 NE
+    m.insert(k!(E),        (0,  3, Section::Main)); // ring1 NW
+    m.insert(k!(W),        (0,  4, Section::Main)); // ring1 W
+    m.insert(k!(X),        (0,  5, Section::Main)); // ring1 SW
+    m.insert(k!(C),        (0,  6, Section::Main)); // ring1 SE
 
-    m.insert(F,        (0,  7, Section::Main)); // ring2 E+E
-    m.insert(G,        (0,  8, Section::Main)); // ring2 E+NE
-    m.insert(T,        (0,  9, Section::Main)); // ring2 NE+NE
-    m.insert(Num4,     (0, 10, Section::Main)); // ring2 NE+NW
-    m.insert(Num3,     (0, 11, Section::Main)); // ring2 NW+NW
-    m.insert(Num2,     (0, 12, Section::Main)); // ring2 NW+W
-    m.insert(S,        (0, 13, Section::Main)); // ring2 W+W
-    m.insert(A,        (0, 14, Section::Main)); // ring2 W+SW
-    m.insert(Z,        (0, 15, Section::Main)); // ring2 SW+SW
-    m.insert(Equals,   (0, 16, Section::Main)); // ring2 SW+SE
-    m.insert(ArrowLeft,        (0, 17, Section::Main)); // ring2 SE+SE
-    m.insert(ArrowRight,        (0, 18, Section::Main)); // ring2 SE+E
+    m.insert(k!(F),        (0,  7, Section::Main)); // ring2 E+E
+    m.insert(k!(G),        (0,  8, Section::Main)); // ring2 E+NE
+    m.insert(k!(T),        (0,  9, Section::Main)); // ring2 NE+NE
+    m.insert(k!(Num4),     (0, 10, Section::Main)); // ring2 NE+NW
+    m.insert(k!(Num3),     (0, 11, Section::Main)); // ring2 NW+NW
+    m.insert(k!(Num2),     (0, 12, Section::Main)); // ring2 NW+W
+    m.insert(k!(S),        (0, 13, Section::Main)); // ring2 W+W
+    m.insert(k!(A),        (0, 14, Section::Main)); // ring2 W+SW
+    m.insert(k!(Z),        (0, 15, Section::Main)); // ring2 SW+SW
+    m.insert(k!(Equals),   (0, 16, Section::Main)); // ring2 SW+SE
+    m.insert(k!(ArrowLeft),        (0, 17, Section::Main)); // ring2 SE+SE
+    m.insert(k!(ArrowRight),        (0, 18, Section::Main)); // ring2 SE+E
 
     // Right hand — Main cluster (hand = 1)
-    m.insert(L,            (1,  0, Section::Main)); // center
-    m.insert(Semicolon,    (1,  1, Section::Main)); // ring1 E
-    m.insert(P,            (1,  2, Section::Main)); // ring1 NE
-    m.insert(O,            (1,  3, Section::Main)); // ring1 NW
-    m.insert(K,            (1,  4, Section::Main)); // ring1 W
-    m.insert(Comma,        (1,  5, Section::Main)); // ring1 SW
-    m.insert(Period,       (1,  6, Section::Main)); // ring1 SE
-    m.insert(OpenBracket,  (1,  7, Section::Main)); // ring2 E+E
-    m.insert(CloseBracket, (1,  8, Section::Main)); // ring2 E+NE
-    m.insert(Num0,         (1,  9, Section::Main)); // ring2 NE+NE
-    m.insert(Num9,         (1, 10, Section::Main)); // ring2 NE+NW
-    m.insert(Num8,         (1, 11, Section::Main)); // ring2 NW+NW
-    m.insert(Num7,         (1, 12, Section::Main)); // ring2 NW+W
-    m.insert(Num6,         (1, 13, Section::Main)); // ring2 W+W
-    m.insert(J,            (1, 14, Section::Main)); // ring2 W+SW
+    m.insert(k!(L),            (1,  0, Section::Main)); // center
+    m.insert(k!(Semicolon),    (1,  1, Section::Main)); // ring1 E
+    m.insert(k!(P),            (1,  2, Section::Main)); // ring1 NE
+    m.insert(k!(O),            (1,  3, Section::Main)); // ring1 NW
+    m.insert(k!(K),            (1,  4, Section::Main)); // ring1 W
+    m.insert(k!(Comma),        (1,  5, Section::Main)); // ring1 SW
+    m.insert(k!(Period),       (1,  6, Section::Main)); // ring1 SE
+    m.insert(k!(OpenBracket),  (1,  7, Section::Main)); // ring2 E+E
+    m.insert(k!(CloseBracket), (1,  8, Section::Main)); // ring2 E+NE
+    m.insert(k!(Num0),         (1,  9, Section::Main)); // ring2 NE+NE
+    m.insert(k!(Num9),         (1, 10, Section::Main)); // ring2 NE+NW
+    m.insert(k!(Num8),         (1, 11, Section::Main)); // ring2 NW+NW
+    m.insert(k!(Num7),         (1, 12, Section::Main)); // ring2 NW+W
+    m.insert(k!(Num6),         (1, 13, Section::Main)); // ring2 W+W
+    m.insert(k!(J),            (1, 14, Section::Main)); // ring2 W+SW
     // index 15 (SW+SW) intentionally unbound
-    m.insert(Slash,        (1, 16, Section::Main)); // ring2 SW+SE
-    m.insert(M,            (1, 17, Section::Main)); // ring2 SE+SE
-    m.insert(N,            (1, 18, Section::Main)); // ring2 SE+E
+    m.insert(k!(Slash),        (1, 16, Section::Main)); // ring2 SW+SE
+    m.insert(k!(M),            (1, 17, Section::Main)); // ring2 SE+SE
+    m.insert(k!(N),            (1, 18, Section::Main)); // ring2 SE+E
 
     // Left thumb (hand = 0, Section::Thumb)
-    m.insert(Space, (0, 0, Section::Thumb)); // center thumb — good for melodic mode toggle
+    m.insert(k!(Space), (0, 0, Section::Thumb)); // center thumb — good for melodic mode toggle
 
     // Right thumb (hand = 1, Section::Thumb)
-    m.insert(Enter, (1, 0, Section::Thumb)); // center thumb
+    m.insert(k!(Enter), (1, 0, Section::Thumb)); // center thumb
 
     m
 }
@@ -216,7 +271,7 @@ pub struct HexlanderLayout {
     /// Center-to-vertex radius of each hexagon (pixels).
     pub hex_radius: f32,
     /// Maps physical keyboard keys to Hexlander hex keys (hand, index, section).
-    pub keyboard_map: HashMap<egui::Key, (u8, u8, Section)>,
+    pub keyboard_map: HashMap<PhysicalKey, (u8, u8, Section)>,
 }
 
 impl HexlanderLayout {
@@ -358,7 +413,7 @@ impl HexlanderLayout {
     }
 
     /// Returns the physical keyboard key bound to the given hex key, if any.
-    pub fn bound_key(&self, hand: u8, index: u8, section: Section) -> Option<egui::Key> {
+    pub fn bound_key(&self, hand: u8, index: u8, section: Section) -> Option<PhysicalKey> {
         self.keyboard_map.iter()
             .find(|(_, &(h, i, s))| h == hand && i == index && s == section)
             .map(|(&k, _)| k)

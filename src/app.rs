@@ -6,7 +6,7 @@ use eframe::egui::{Color32, FontId, Pos2, Shape, Stroke};
 
 use crate::audio::AudioEngine;
 use crate::keyboard::KeyboardLayout;
-use crate::hexlander::{HexlanderLayout, Section, ThumbAction, ALL_THUMB_ACTIONS};
+use crate::hexlander::{HexlanderLayout, PhysicalKey, Section, ThumbAction, ALL_THUMB_ACTIONS};
 
 /// Which keyboard layout is displayed in the bottom panel.
 #[derive(Clone, Copy, PartialEq)]
@@ -83,6 +83,13 @@ pub struct CommaApp {
     kb_held_keys: HashSet<u64>,
     /// Map of note id → frequency for all currently held notes (used for waveform display).
     active_freqs: HashMap<u64, f32>,
+    /// True while a FundamentalLock thumb key is held. Inverts the effective melodic/harmonic
+    /// behaviour for as long as it is held: in melodic mode the fundamental is frozen; in
+    /// harmonic mode the fundamental tracks played notes.
+    fundamental_lock_held: bool,
+    /// Modifier state from the previous frame, used to detect press/release edges for
+    /// Shift/Ctrl/Alt which egui does not expose as Key events.
+    prev_modifiers: egui::Modifiers,
 }
 
 impl CommaApp {
@@ -112,6 +119,8 @@ impl CommaApp {
             kb_held_keys: HashSet::new(),
             active_freqs: HashMap::new(),
             harmony_display: HarmonyDisplay::None,
+            fundamental_lock_held: false,
+            prev_modifiers: egui::Modifiers::default(),
         }
     }
 }
@@ -129,6 +138,7 @@ impl eframe::App for CommaApp {
         let ratio_error = &mut self.ratio_error;
         let selected_thumb = &mut self.selected_thumb;
         let melodic_mode = self.melodic_mode;
+        let fundamental_lock_held = self.fundamental_lock_held;
         let timeline_scale = &mut self.timeline_scale;
         let edo_overlay = &mut self.edo_overlay;
         let harmony_display = &mut self.harmony_display;
@@ -149,7 +159,7 @@ impl eframe::App for CommaApp {
         egui::TopBottomPanel::top("timeline_panel")
             .exact_height(half_height)
             .show(ctx, |ui| {
-                render_timeline(ui, current_freq, &assigned_ratios, &active_freq_list, timeline_scale, edo_overlay, harmony_display, mode, edit_mode, selected_key, ratio_input, ratio_error, selected_thumb, melodic_mode);
+                render_timeline(ui, current_freq, &assigned_ratios, &active_freq_list, timeline_scale, edo_overlay, harmony_display, mode, edit_mode, selected_key, ratio_input, ratio_error, selected_thumb, melodic_mode, fundamental_lock_held);
             });
 
         // Bottom half — the active keyboard layout.
@@ -207,6 +217,7 @@ fn render_timeline(
     ratio_error: &mut Option<String>,
     selected_thumb: &mut Option<(u8, u8)>,
     melodic_mode: bool,
+    fundamental_lock_held: bool,
 ) {
     let rect = ui.available_rect_before_wrap();
 
@@ -366,8 +377,16 @@ fn render_timeline(
 
     // --- Melodic mode indicator (bottom-left of timeline panel) ---
     if *mode == LayoutMode::Hexlander {
-        let (indicator, color) = if melodic_mode {
-            ("● Melodic", Color32::from_rgb(255, 180, 60))
+        // effective_melodic = melodic_mode XOR fundamental_lock_held
+        let effective_melodic = melodic_mode ^ fundamental_lock_held;
+        let (indicator, color) = if effective_melodic {
+            if fundamental_lock_held {
+                ("● Melodic [lock]", Color32::from_rgb(180, 255, 120))
+            } else {
+                ("● Melodic", Color32::from_rgb(255, 180, 60))
+            }
+        } else if fundamental_lock_held {
+            ("◌ Harmonic [lock]", Color32::from_rgb(160, 200, 255))
         } else {
             ("○ Harmonic", Color32::from_rgb(120, 140, 180))
         };
@@ -1247,6 +1266,30 @@ impl CommaApp {
             }).collect()
         });
 
+        // Detect modifier press/release edges (Shift, Ctrl, Alt) by diffing the
+        // current modifiers against the previous frame. egui does not emit Key events
+        // for these, so we synthesise PhysicalKey press/release pairs here.
+        let cur_modifiers = ctx.input(|i| i.modifiers);
+        let prev_mod = self.prev_modifiers;
+        // Build a list of (PhysicalKey, pressed) edges for modifiers that changed.
+        let mut modifier_events: Vec<(PhysicalKey, bool)> = Vec::new();
+        for (flag, pk) in [
+            (cur_modifiers.shift != prev_mod.shift, PhysicalKey::Shift),
+            (cur_modifiers.ctrl  != prev_mod.ctrl,  PhysicalKey::Ctrl),
+            (cur_modifiers.alt   != prev_mod.alt,   PhysicalKey::Alt),
+        ] {
+            if flag {
+                let pressed = match pk {
+                    PhysicalKey::Shift => cur_modifiers.shift,
+                    PhysicalKey::Ctrl  => cur_modifiers.ctrl,
+                    PhysicalKey::Alt   => cur_modifiers.alt,
+                    _ => false,
+                };
+                modifier_events.push((pk, pressed));
+            }
+        }
+        self.prev_modifiers = cur_modifiers;
+
         // Stop all keyboard-held notes when the window loses focus to prevent stuck notes.
         let lost_focus = ctx.input(|i| {
             i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false)))
@@ -1255,6 +1298,7 @@ impl CommaApp {
             for id in self.kb_held_keys.drain() {
                 self.audio.stop_note(id);
             }
+            self.fundamental_lock_held = false;
         }
 
         if self.edit_mode {
@@ -1288,42 +1332,73 @@ impl CommaApp {
             }
 
             // Bind-capture: intercept the next physical key press and assign it
-            // to the currently selected hex key.
+            // to the currently selected hex key. Modifier keys (Shift/Ctrl/Alt) are
+            // detected via modifier_events; regular keys via kb_events.
             if self.awaiting_keyboard_bind {
-                for &(key, pressed) in &kb_events {
-                    if !pressed { continue; }
-                    match key {
-                        egui::Key::Escape => {
-                            self.awaiting_keyboard_bind = false;
-                        }
-                        egui::Key::Backspace | egui::Key::Delete => {
-                            // Clear any binding that points to the selected key.
-                            let sel = self.selected_key.map(|(h, i)| (h, i, Section::Main))
-                                .or_else(|| self.selected_thumb.map(|(h, i)| (h, i, Section::Thumb)));
-                            if let Some((sh, si, ss)) = sel {
-                                self.hexlander.keyboard_map.retain(|_, &mut (h, i, s)| {
-                                    !(h == sh && i == si && s == ss)
-                                });
-                                crate::config::save(&self.hexlander);
-                            }
-                            self.awaiting_keyboard_bind = false;
-                        }
-                        _ => {
-                            let sel = self.selected_key.map(|(h, i)| (h, i, Section::Main))
-                                .or_else(|| self.selected_thumb.map(|(h, i)| (h, i, Section::Thumb)));
-                            if let Some((sh, si, ss)) = sel {
-                                // A physical key maps to exactly one hex key — remove stale entries.
-                                self.hexlander.keyboard_map.remove(&key);
-                                self.hexlander.keyboard_map.retain(|_, &mut (h, i, s)| {
-                                    !(h == sh && i == si && s == ss)
-                                });
-                                self.hexlander.keyboard_map.insert(key, (sh, si, ss));
-                                crate::config::save(&self.hexlander);
-                            }
-                            self.awaiting_keyboard_bind = false;
-                        }
+                // Build a single prioritised list: modifier presses first, then regular keys.
+                // Each entry is Some(PhysicalKey) to bind, or None for cancel/clear.
+                let mut captured: Option<Option<PhysicalKey>> = None; // outer=found, inner=key or clear
+
+                // Check modifier press edges first.
+                for &(pk, pressed) in &modifier_events {
+                    if pressed {
+                        captured = Some(Some(pk));
+                        break;
                     }
-                    break; // handle only the first key-down event
+                }
+
+                // Then regular key presses.
+                if captured.is_none() {
+                    for &(key, pressed) in &kb_events {
+                        if !pressed { continue; }
+                        captured = Some(match key {
+                            egui::Key::Escape => None, // signal cancel
+                            egui::Key::Backspace | egui::Key::Delete => None, // signal clear
+                            _ => Some(PhysicalKey::Key(key)),
+                        });
+                        // For Backspace/Delete we want "clear" not "cancel" — distinguish by key.
+                        if matches!(key, egui::Key::Backspace | egui::Key::Delete) {
+                            captured = Some(None); // clear binding
+                        } else if key == egui::Key::Escape {
+                            captured = Some(None); // also None but we break out differently
+                            // Re-use the same None path; we detect cancel vs clear below.
+                        }
+                        break;
+                    }
+                }
+
+                // Interpret captured result.
+                if let Some(maybe_pk) = captured {
+                    // Check if the original event was Escape (cancel without clearing).
+                    let is_escape = kb_events.iter().any(|&(k, p)| p && k == egui::Key::Escape);
+                    let is_clear  = kb_events.iter().any(|&(k, p)| p && matches!(k, egui::Key::Backspace | egui::Key::Delete));
+
+                    if is_escape {
+                        self.awaiting_keyboard_bind = false;
+                    } else if is_clear {
+                        let sel = self.selected_key.map(|(h, i)| (h, i, Section::Main))
+                            .or_else(|| self.selected_thumb.map(|(h, i)| (h, i, Section::Thumb)));
+                        if let Some((sh, si, ss)) = sel {
+                            self.hexlander.keyboard_map.retain(|_, &mut (h, i, s)| {
+                                !(h == sh && i == si && s == ss)
+                            });
+                            crate::config::save(&self.hexlander);
+                        }
+                        self.awaiting_keyboard_bind = false;
+                    } else if let Some(pk) = maybe_pk {
+                        let sel = self.selected_key.map(|(h, i)| (h, i, Section::Main))
+                            .or_else(|| self.selected_thumb.map(|(h, i)| (h, i, Section::Thumb)));
+                        if let Some((sh, si, ss)) = sel {
+                            // A physical key maps to exactly one hex key — remove stale entries.
+                            self.hexlander.keyboard_map.remove(&pk);
+                            self.hexlander.keyboard_map.retain(|_, &mut (h, i, s)| {
+                                !(h == sh && i == si && s == ss)
+                            });
+                            self.hexlander.keyboard_map.insert(pk, (sh, si, ss));
+                            crate::config::save(&self.hexlander);
+                        }
+                        self.awaiting_keyboard_bind = false;
+                    }
                 }
             }
         } else {
@@ -1341,8 +1416,9 @@ impl CommaApp {
                                     self.active_freqs.insert(id, freq);
                                     self.pressed_key_id = Some(id);
                                     self.current_freq = Some(freq);
-                                    // In melodic mode, the played frequency becomes the new fundamental.
-                                    if self.melodic_mode {
+                                    // Update fundamental when effective mode is melodic.
+                                    // FundamentalLock inverts the current mode while held.
+                                    if self.melodic_mode ^ self.fundamental_lock_held {
                                         self.fundamental_hz = freq;
                                     }
                                 }
@@ -1355,6 +1431,9 @@ impl CommaApp {
                                             if !self.melodic_mode {
                                                 self.fundamental_hz = 440.0;
                                             }
+                                        }
+                                        ThumbAction::FundamentalLock => {
+                                            self.fundamental_lock_held = true;
                                         }
                                     }
                                 }
@@ -1370,6 +1449,8 @@ impl CommaApp {
                     self.held_keys.remove(&id);
                     self.active_freqs.remove(&id);
                 }
+                // Release FundamentalLock if the mouse button was holding a lock thumb key.
+                self.fundamental_lock_held = false;
             }
 
             if !btn_down && !self.held_keys.is_empty() {
@@ -1378,10 +1459,17 @@ impl CommaApp {
                     self.active_freqs.remove(&id);
                 }
                 self.pressed_key_id = None;
+                self.fundamental_lock_held = false;
             }
 
-            // Normal play mode — keyboard input.
-            for &(key, pressed) in &kb_events {
+            // Normal play mode — keyboard input (regular keys + modifier keys).
+            // Combine regular key events and modifier edge events into one PhysicalKey stream.
+            let all_kb_events: Vec<(PhysicalKey, bool)> = kb_events
+                .iter().map(|&(k, p)| (PhysicalKey::Key(k), p))
+                .chain(modifier_events.iter().copied())
+                .collect();
+
+            for (key, pressed) in all_kb_events {
                 if let Some(&(hand, index, section)) = self.hexlander.keyboard_map.get(&key) {
                     let id = hexlander_key_id(hand, index, section);
                     if pressed {
@@ -1397,7 +1485,7 @@ impl CommaApp {
                                             self.kb_held_keys.insert(id);
                                             self.active_freqs.insert(id, freq);
                                             self.current_freq = Some(freq);
-                                            if self.melodic_mode {
+                                            if self.melodic_mode ^ self.fundamental_lock_held {
                                                 self.fundamental_hz = freq;
                                             }
                                         }
@@ -1416,12 +1504,25 @@ impl CommaApp {
                                                     self.fundamental_hz = 440.0;
                                                 }
                                             }
+                                            ThumbAction::FundamentalLock => {
+                                                self.fundamental_lock_held = true;
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     } else {
+                        // Key released — stop notes and clear lock if applicable.
+                        if section == Section::Thumb {
+                            if let Some(k) = self.hexlander.keys.iter()
+                                .find(|k| k.hand == hand && k.index == index && k.section == Section::Thumb)
+                            {
+                                if k.action == Some(ThumbAction::FundamentalLock) {
+                                    self.fundamental_lock_held = false;
+                                }
+                            }
+                        }
                         self.audio.stop_note(id);
                         self.kb_held_keys.remove(&id);
                         self.active_freqs.remove(&id);
@@ -1586,7 +1687,7 @@ impl CommaApp {
                         // Keyboard binding.
                         let bound_key = self.hexlander.bound_key(sel_hand, sel_index, Section::Main);
                         let binding_label = bound_key
-                            .map(|k| format!("Key: {:?}", k))
+                            .map(|k| format!("Key: {}", k.display_name()))
                             .unwrap_or_else(|| "No key bound".to_string());
                         ui.label(binding_label);
 
@@ -1710,7 +1811,7 @@ impl CommaApp {
                         // Keyboard binding.
                         let bound_key = self.hexlander.bound_key(sel_hand, sel_index, Section::Thumb);
                         let binding_label = bound_key
-                            .map(|k| format!("Key: {:?}", k))
+                            .map(|k| format!("Key: {}", k.display_name()))
                             .unwrap_or_else(|| "No key bound".to_string());
                         ui.label(binding_label);
 

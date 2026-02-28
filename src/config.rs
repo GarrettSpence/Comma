@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::hexlander::{
-    default_keyboard_map, key_from_str, key_map_id, key_to_str, hexlander_kb_str,
-    parse_hexlander_kb_str, HexlanderLayout, Section, ThumbAction,
+    default_keyboard_map, key_from_str, key_map_id, hexlander_kb_str,
+    parse_hexlander_kb_str, HexlanderLayout, PhysicalKey, Section, ThumbAction,
 };
 
 fn map_path() -> Option<PathBuf> {
@@ -75,7 +75,7 @@ pub fn save(layout: &HexlanderLayout) {
         .keyboard_map
         .iter()
         .map(|(&k, &(hand, index, section))| {
-            (key_to_str(k), hexlander_kb_str(hand, index, section))
+            (k.to_str(), hexlander_kb_str(hand, index, section))
         })
         .collect();
 
@@ -106,11 +106,18 @@ fn apply_actions(layout: &mut HexlanderLayout, map: &HashMap<String, String>) {
 fn apply_keyboard_map(layout: &mut HexlanderLayout, map: &HashMap<String, String>) {
     layout.keyboard_map.clear();
     for (key_name, hexlander_str) in map {
-        if let (Some(k), Some(triple)) = (
-            key_from_str(key_name),
+        // Try new PhysicalKey format first (handles "Shift", "Ctrl", "Alt", and all egui keys).
+        // key_from_str is kept for the old plain-egui-key migration path but PhysicalKey::from_str
+        // is a superset, so we use that exclusively here.
+        if let (Some(pk), Some(triple)) = (
+            PhysicalKey::from_str(key_name),
             parse_hexlander_kb_str(hexlander_str),
         ) {
-            layout.keyboard_map.insert(k, triple);
+            layout.keyboard_map.insert(pk, triple);
         }
     }
 }
+
+// Suppress unused-import warning — key_from_str is still pub API used elsewhere.
+#[allow(dead_code)]
+fn _keep_key_from_str_alive() { let _ = key_from_str("A"); }
