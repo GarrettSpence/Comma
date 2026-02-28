@@ -30,6 +30,19 @@ pub enum EdoOverlay {
     Edo31,
 }
 
+/// The frequency range shown by the piano/EDO overlay on the timeline.
+#[derive(Clone, Copy, PartialEq)]
+pub enum PianoRange {
+    /// One octave below and above the current fundamental (default).
+    OneOctave,
+    /// Full 88-key piano range: A0 (27.5 Hz) through C8 (4186.0 Hz).
+    FullPiano,
+    /// From the lowest to the highest assigned ratio, relative to the current fundamental.
+    RatioRange,
+    /// From the lowest to the highest ratio across all currently held notes.
+    HeldRange,
+}
+
 /// Which polyphonic relationship display is active in the wave area / timeline.
 #[derive(Clone, Copy, PartialEq)]
 pub enum HarmonyDisplay {
@@ -73,6 +86,8 @@ pub struct CommaApp {
     timeline_scale: TimelineScale,
     /// Which EDO grid to overlay on the timeline marker area.
     edo_overlay: EdoOverlay,
+    /// The frequency range shown by the piano/EDO overlay.
+    piano_range: PianoRange,
     /// Which polyphonic relationship display is active.
     harmony_display: HarmonyDisplay,
     /// True while waiting for the user to press a physical key to bind to the
@@ -115,6 +130,7 @@ impl CommaApp {
             fundamental_hz: 440.0,
             timeline_scale: TimelineScale::Logarithmic,
             edo_overlay: EdoOverlay::None,
+            piano_range: PianoRange::OneOctave,
             awaiting_keyboard_bind: false,
             kb_held_keys: HashSet::new(),
             active_freqs: HashMap::new(),
@@ -141,6 +157,7 @@ impl eframe::App for CommaApp {
         let fundamental_lock_held = self.fundamental_lock_held;
         let timeline_scale = &mut self.timeline_scale;
         let edo_overlay = &mut self.edo_overlay;
+        let piano_range = &mut self.piano_range;
         let harmony_display = &mut self.harmony_display;
         // Collect unique user-assigned ratios from all Main keys.
         let mut assigned_ratios: Vec<(u32, u32)> = self.hexlander.keys.iter()
@@ -159,7 +176,7 @@ impl eframe::App for CommaApp {
         egui::TopBottomPanel::top("timeline_panel")
             .exact_height(half_height)
             .show(ctx, |ui| {
-                render_timeline(ui, current_freq, &assigned_ratios, &active_freq_list, timeline_scale, edo_overlay, harmony_display, mode, edit_mode, selected_key, ratio_input, ratio_error, selected_thumb, melodic_mode, fundamental_lock_held);
+                render_timeline(ui, current_freq, &assigned_ratios, &active_freq_list, timeline_scale, edo_overlay, piano_range, harmony_display, mode, edit_mode, selected_key, ratio_input, ratio_error, selected_thumb, melodic_mode, fundamental_lock_held);
             });
 
         // Bottom half — the active keyboard layout.
@@ -209,6 +226,7 @@ fn render_timeline(
     active_freqs: &[f32],
     timeline_scale: &mut TimelineScale,
     edo_overlay: &mut EdoOverlay,
+    piano_range: &mut PianoRange,
     harmony_display: &mut HarmonyDisplay,
     mode: &mut LayoutMode,
     edit_mode: &mut bool,
@@ -286,9 +304,37 @@ fn render_timeline(
         }
     }
 
-    // --- EDO overlay cycle button (left of scale button) ---
+    // --- Piano range cycle button (left of EDO button) ---
+    let range_right = scale_right - 90.0 - 8.0;
+    {
+        let range_label = match *piano_range {
+            PianoRange::OneOctave  => "Range: Oct",
+            PianoRange::FullPiano  => "Range: 88",
+            PianoRange::RatioRange => "Range: Ratios",
+            PianoRange::HeldRange  => "Range: Held",
+        };
+        let range_active = *piano_range != PianoRange::OneOctave;
+        let range_size = egui::vec2(100.0, 26.0);
+        let range_pos = egui::pos2(range_right - range_size.x, rect.top() + 10.0);
+        let range_rect = egui::Rect::from_min_size(range_pos, range_size);
+        if ui.put(
+            range_rect,
+            egui::Button::new(egui::RichText::new(range_label).size(12.0))
+                .fill(if range_active { Color32::from_rgb(35, 35, 55) } else { Color32::from_rgb(25, 25, 35) })
+                .stroke(Stroke::new(1.0, if range_active { Color32::from_rgb(140, 140, 200) } else { Color32::from_rgb(70, 70, 100) })),
+        ).clicked() {
+            *piano_range = match *piano_range {
+                PianoRange::OneOctave  => PianoRange::FullPiano,
+                PianoRange::FullPiano  => PianoRange::RatioRange,
+                PianoRange::RatioRange => PianoRange::HeldRange,
+                PianoRange::HeldRange  => PianoRange::OneOctave,
+            };
+        }
+    }
+
+    // --- EDO overlay cycle button (left of range button) ---
     // In Hexlander mode the Edit button sits further left; EDO stays in its fixed slot.
-    let edo_right = scale_right - 90.0 - 8.0;
+    let edo_right = range_right - 100.0 - 8.0;
     {
         let edo_label = match *edo_overlay {
             EdoOverlay::None  => "EDO: Off",
@@ -421,8 +467,54 @@ fn render_timeline(
         return;
     };
 
-    let min_freq = hz / 2.0;
-    let max_freq = hz * 2.0;
+    // Minimum span of a perfect fifth (3:2) to prevent the piano from collapsing
+    // to a sliver when the ratio range or held range is very narrow.
+    let min_span_ratio = 3.0_f32 / 2.0_f32;
+
+    let (min_freq, max_freq) = match *piano_range {
+        PianoRange::OneOctave => (hz / 2.0, hz * 2.0),
+
+        PianoRange::FullPiano => (27.5_f32, 4186.0_f32),
+
+        PianoRange::RatioRange => {
+            if assigned_ratios.is_empty() {
+                (hz / 2.0, hz * 2.0)
+            } else {
+                let lo_ratio = assigned_ratios.first().map(|&(n, d)| n as f32 / d as f32).unwrap_or(0.5);
+                let hi_ratio = assigned_ratios.last().map(|&(n, d)| n as f32 / d as f32).unwrap_or(2.0);
+                let lo = hz * lo_ratio;
+                let hi = hz * hi_ratio;
+                // Ensure minimum span centered on hz.
+                if hi / lo < min_span_ratio {
+                    let center = (lo * hi).sqrt();
+                    (center / min_span_ratio.sqrt(), center * min_span_ratio.sqrt())
+                } else {
+                    (lo, hi)
+                }
+            }
+        }
+
+        PianoRange::HeldRange => {
+            if active_freqs.is_empty() {
+                (hz / 2.0, hz * 2.0)
+            } else {
+                // Find the lowest and highest frequency across all held notes,
+                // then extend by the full ratio range from each endpoint.
+                let lo_ratio = assigned_ratios.first().map(|&(n, d)| n as f32 / d as f32).unwrap_or(0.5);
+                let hi_ratio = assigned_ratios.last().map(|&(n, d)| n as f32 / d as f32).unwrap_or(2.0);
+                let min_held = active_freqs.iter().cloned().fold(f32::INFINITY, f32::min);
+                let max_held = active_freqs.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+                let lo = min_held * lo_ratio;
+                let hi = max_held * hi_ratio;
+                if hi / lo < min_span_ratio {
+                    let center = (lo * hi).sqrt();
+                    (center / min_span_ratio.sqrt(), center * min_span_ratio.sqrt())
+                } else {
+                    (lo, hi)
+                }
+            }
+        }
+    };
 
     // Build markers from user-assigned ratios. Always include 1:1, 1:2, 2:1 as anchors.
     struct Marker {
@@ -508,8 +600,16 @@ fn render_timeline(
             // i.e. f = 440 * 2^((n - 69 + 0.5) / 12).  This means every semitone owns
             // an equal-width band centered on its frequency — white and black alike.
             // White keys are drawn full height, black keys shorter on top.
-            let scan_lo = center_midi - 14;
-            let scan_hi = center_midi + 14;
+            //
+            // Derive scan bounds from min_freq/max_freq so all range modes show the
+            // correct keys. OneOctave stays centered on the played note (±14 semitones).
+            let (scan_lo, scan_hi) = if *piano_range == PianoRange::OneOctave {
+                (center_midi - 14, center_midi + 14)
+            } else {
+                let lo = (69.0 + 12.0 * (min_freq / 440.0_f32).log2()).floor() as i32 - 1;
+                let hi = (69.0 + 12.0 * (max_freq / 440.0_f32).log2()).ceil()  as i32 + 1;
+                (lo, hi)
+            };
 
             // x position of the center of any semitone, and the ±0.5-semitone boundaries
             // used by black keys.
@@ -645,15 +745,19 @@ fn render_timeline(
             // 31 equal steps per octave. Anchor so that the played note (hz) falls on a
             // step boundary. Step size in cents = 1200/31 ≈ 38.7 cents.
             // Find the step number of hz relative to A=440 at the center of the display.
-            // We span one full octave (31 steps) centered at hz.
-            // Display range is [hz/2, hz*2] = two octaves = 62 steps total.
             let steps_per_octave = 31.0_f32;
             // Step number of hz relative to A=440: n = 31 * log2(hz/440)
             let center_step_f = steps_per_octave * (hz / 440.0_f32).log2();
             let center_step = center_step_f.round() as i32;
-            // Display covers hz/2 to hz*2 = 2 octaves = 62 steps.
-            let lo_step = center_step - 31;
-            let hi_step = center_step + 31;
+            // Derive step bounds from min_freq/max_freq so all range modes show the
+            // correct steps. OneOctave stays centered on the played note (±31 steps).
+            let (lo_step, hi_step) = if *piano_range == PianoRange::OneOctave {
+                (center_step - 31, center_step + 31)
+            } else {
+                let lo = (steps_per_octave * (min_freq / 440.0_f32).log2()).floor() as i32 - 1;
+                let hi = (steps_per_octave * (max_freq / 440.0_f32).log2()).ceil()  as i32 + 1;
+                (lo, hi)
+            };
 
             for s in lo_step..hi_step {
                 let f_left  = 440.0 * 2.0_f32.powf(s as f32 / steps_per_octave);

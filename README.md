@@ -9,8 +9,7 @@ A just intonation digital keyboard
     - have distinct color for each note played, based on hand
     - ie follow green color scheme for left, blue for right, etc
     - then show/highlight any ratios that match up between the played frequencies from the available ratios that are normally being used in the display (like the ones being pulled from the keys)
-- keyboard 12edo display should show full 184 keys of piano
-    - or have a toggle that shows full board vs 1 octave vs 2 octave vs range from set keys
+- UI Cleanup
 - determine number of keys
 - what are the essential ratios to have?
     - what ratios make the most sense harmonically
