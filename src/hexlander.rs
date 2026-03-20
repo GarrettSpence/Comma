@@ -22,7 +22,7 @@ impl ThumbAction {
     pub fn label(self) -> &'static str {
         match self {
             ThumbAction::MelodicModeToggle => "Melodic mode toggle",
-            ThumbAction::FundamentalLock   => "Fundamental lock (hold)",
+            ThumbAction::FundamentalLock => "Fundamental lock (hold)",
         }
     }
 
@@ -30,23 +30,21 @@ impl ThumbAction {
     pub fn to_str(self) -> &'static str {
         match self {
             ThumbAction::MelodicModeToggle => "MelodicModeToggle",
-            ThumbAction::FundamentalLock   => "FundamentalLock",
+            ThumbAction::FundamentalLock => "FundamentalLock",
         }
     }
 
     pub fn from_str(s: &str) -> Option<ThumbAction> {
         match s {
             "MelodicModeToggle" => Some(ThumbAction::MelodicModeToggle),
-            "FundamentalLock"   => Some(ThumbAction::FundamentalLock),
+            "FundamentalLock" => Some(ThumbAction::FundamentalLock),
             _ => None,
         }
     }
 }
 
-pub const ALL_THUMB_ACTIONS: &[ThumbAction] = &[
-    ThumbAction::MelodicModeToggle,
-    ThumbAction::FundamentalLock,
-];
+pub const ALL_THUMB_ACTIONS: &[ThumbAction] =
+    &[ThumbAction::MelodicModeToggle, ThumbAction::FundamentalLock];
 
 /// A single hex key in the Hexlander-style dual-hand layout.
 #[derive(Clone)]
@@ -97,36 +95,32 @@ impl PhysicalKey {
     pub fn to_str(self) -> String {
         match self {
             PhysicalKey::Shift => "Shift".to_owned(),
-            PhysicalKey::Ctrl  => "Ctrl".to_owned(),
-            PhysicalKey::Alt   => "Alt".to_owned(),
-            PhysicalKey::Key(k) => {
-                serde_json::to_string(&k)
-                    .unwrap_or_default()
-                    .trim_matches('"')
-                    .to_owned()
-            }
+            PhysicalKey::Ctrl => "Ctrl".to_owned(),
+            PhysicalKey::Alt => "Alt".to_owned(),
+            PhysicalKey::Key(k) => serde_json::to_string(&k)
+                .unwrap_or_default()
+                .trim_matches('"')
+                .to_owned(),
         }
     }
 
     pub fn from_str(s: &str) -> Option<PhysicalKey> {
         match s {
             "Shift" => Some(PhysicalKey::Shift),
-            "Ctrl"  => Some(PhysicalKey::Ctrl),
-            "Alt"   => Some(PhysicalKey::Alt),
-            other   => {
-                serde_json::from_str::<egui::Key>(&format!("\"{}\"", other))
-                    .ok()
-                    .map(PhysicalKey::Key)
-            }
+            "Ctrl" => Some(PhysicalKey::Ctrl),
+            "Alt" => Some(PhysicalKey::Alt),
+            other => serde_json::from_str::<egui::Key>(&format!("\"{}\"", other))
+                .ok()
+                .map(PhysicalKey::Key),
         }
     }
 
     /// Human-readable label shown in the edit popup.
     pub fn display_name(self) -> String {
         match self {
-            PhysicalKey::Shift  => "Shift".to_owned(),
-            PhysicalKey::Ctrl   => "Ctrl".to_owned(),
-            PhysicalKey::Alt    => "Alt".to_owned(),
+            PhysicalKey::Shift => "Shift".to_owned(),
+            PhysicalKey::Ctrl => "Ctrl".to_owned(),
+            PhysicalKey::Alt => "Alt".to_owned(),
             PhysicalKey::Key(k) => format!("{:?}", k),
         }
     }
@@ -173,52 +167,54 @@ pub fn default_keyboard_map() -> HashMap<PhysicalKey, (u8, u8, Section)> {
     use egui::Key::*;
     let mut m: HashMap<PhysicalKey, (u8, u8, Section)> = HashMap::new();
     macro_rules! k {
-        ($key:expr) => { PhysicalKey::Key($key) };
+        ($key:expr) => {
+            PhysicalKey::Key($key)
+        };
     }
 
     // Left hand — Main cluster (hand = 0)
-    m.insert(k!(D),        (0,  0, Section::Main)); // center
+    m.insert(k!(D), (0, 0, Section::Main)); // center
 
-    m.insert(k!(V),        (0,  1, Section::Main)); // ring1 E
-    m.insert(k!(R),        (0,  2, Section::Main)); // ring1 NE
-    m.insert(k!(E),        (0,  3, Section::Main)); // ring1 NW
-    m.insert(k!(W),        (0,  4, Section::Main)); // ring1 W
-    m.insert(k!(X),        (0,  5, Section::Main)); // ring1 SW
-    m.insert(k!(C),        (0,  6, Section::Main)); // ring1 SE
+    m.insert(k!(V), (0, 1, Section::Main)); // ring1 E
+    m.insert(k!(R), (0, 2, Section::Main)); // ring1 NE
+    m.insert(k!(E), (0, 3, Section::Main)); // ring1 NW
+    m.insert(k!(W), (0, 4, Section::Main)); // ring1 W
+    m.insert(k!(X), (0, 5, Section::Main)); // ring1 SW
+    m.insert(k!(C), (0, 6, Section::Main)); // ring1 SE
 
-    m.insert(k!(F),        (0,  7, Section::Main)); // ring2 E+E
-    m.insert(k!(G),        (0,  8, Section::Main)); // ring2 E+NE
-    m.insert(k!(T),        (0,  9, Section::Main)); // ring2 NE+NE
-    m.insert(k!(Num4),     (0, 10, Section::Main)); // ring2 NE+NW
-    m.insert(k!(Num3),     (0, 11, Section::Main)); // ring2 NW+NW
-    m.insert(k!(Num2),     (0, 12, Section::Main)); // ring2 NW+W
-    m.insert(k!(S),        (0, 13, Section::Main)); // ring2 W+W
-    m.insert(k!(A),        (0, 14, Section::Main)); // ring2 W+SW
-    m.insert(k!(Z),        (0, 15, Section::Main)); // ring2 SW+SW
-    m.insert(k!(Equals),   (0, 16, Section::Main)); // ring2 SW+SE
-    m.insert(k!(ArrowLeft),        (0, 17, Section::Main)); // ring2 SE+SE
-    m.insert(k!(ArrowRight),        (0, 18, Section::Main)); // ring2 SE+E
+    m.insert(k!(F), (0, 7, Section::Main)); // ring2 E+E
+    m.insert(k!(G), (0, 8, Section::Main)); // ring2 E+NE
+    m.insert(k!(T), (0, 9, Section::Main)); // ring2 NE+NE
+    m.insert(k!(Num4), (0, 10, Section::Main)); // ring2 NE+NW
+    m.insert(k!(Num3), (0, 11, Section::Main)); // ring2 NW+NW
+    m.insert(k!(Num2), (0, 12, Section::Main)); // ring2 NW+W
+    m.insert(k!(S), (0, 13, Section::Main)); // ring2 W+W
+    m.insert(k!(A), (0, 14, Section::Main)); // ring2 W+SW
+    m.insert(k!(Z), (0, 15, Section::Main)); // ring2 SW+SW
+    m.insert(k!(Equals), (0, 16, Section::Main)); // ring2 SW+SE
+    m.insert(k!(ArrowLeft), (0, 17, Section::Main)); // ring2 SE+SE
+    m.insert(k!(ArrowRight), (0, 18, Section::Main)); // ring2 SE+E
 
     // Right hand — Main cluster (hand = 1)
-    m.insert(k!(L),            (1,  0, Section::Main)); // center
-    m.insert(k!(Semicolon),    (1,  1, Section::Main)); // ring1 E
-    m.insert(k!(P),            (1,  2, Section::Main)); // ring1 NE
-    m.insert(k!(O),            (1,  3, Section::Main)); // ring1 NW
-    m.insert(k!(K),            (1,  4, Section::Main)); // ring1 W
-    m.insert(k!(Comma),        (1,  5, Section::Main)); // ring1 SW
-    m.insert(k!(Period),       (1,  6, Section::Main)); // ring1 SE
-    m.insert(k!(OpenBracket),  (1,  7, Section::Main)); // ring2 E+E
-    m.insert(k!(CloseBracket), (1,  8, Section::Main)); // ring2 E+NE
-    m.insert(k!(Num0),         (1,  9, Section::Main)); // ring2 NE+NE
-    m.insert(k!(Num9),         (1, 10, Section::Main)); // ring2 NE+NW
-    m.insert(k!(Num8),         (1, 11, Section::Main)); // ring2 NW+NW
-    m.insert(k!(Num7),         (1, 12, Section::Main)); // ring2 NW+W
-    m.insert(k!(Num6),         (1, 13, Section::Main)); // ring2 W+W
-    m.insert(k!(J),            (1, 14, Section::Main)); // ring2 W+SW
-    // index 15 (SW+SW) intentionally unbound
-    m.insert(k!(Slash),        (1, 16, Section::Main)); // ring2 SW+SE
-    m.insert(k!(M),            (1, 17, Section::Main)); // ring2 SE+SE
-    m.insert(k!(N),            (1, 18, Section::Main)); // ring2 SE+E
+    m.insert(k!(L), (1, 0, Section::Main)); // center
+    m.insert(k!(Semicolon), (1, 1, Section::Main)); // ring1 E
+    m.insert(k!(P), (1, 2, Section::Main)); // ring1 NE
+    m.insert(k!(O), (1, 3, Section::Main)); // ring1 NW
+    m.insert(k!(K), (1, 4, Section::Main)); // ring1 W
+    m.insert(k!(Comma), (1, 5, Section::Main)); // ring1 SW
+    m.insert(k!(Period), (1, 6, Section::Main)); // ring1 SE
+    m.insert(k!(OpenBracket), (1, 7, Section::Main)); // ring2 E+E
+    m.insert(k!(CloseBracket), (1, 8, Section::Main)); // ring2 E+NE
+    m.insert(k!(Num0), (1, 9, Section::Main)); // ring2 NE+NE
+    m.insert(k!(Num9), (1, 10, Section::Main)); // ring2 NE+NW
+    m.insert(k!(Num8), (1, 11, Section::Main)); // ring2 NW+NW
+    m.insert(k!(Num7), (1, 12, Section::Main)); // ring2 NW+W
+    m.insert(k!(Num6), (1, 13, Section::Main)); // ring2 W+W
+    m.insert(k!(J), (1, 14, Section::Main)); // ring2 W+SW
+                                             // index 15 (SW+SW) intentionally unbound
+    m.insert(k!(Slash), (1, 16, Section::Main)); // ring2 SW+SE
+    m.insert(k!(M), (1, 17, Section::Main)); // ring2 SE+SE
+    m.insert(k!(N), (1, 18, Section::Main)); // ring2 SE+E
 
     // Left thumb (hand = 0, Section::Thumb)
     m.insert(k!(Space), (0, 0, Section::Thumb)); // center thumb — good for melodic mode toggle
@@ -237,28 +233,28 @@ const RING0: [(i32, i32); 1] = [(0, 0)];
 
 /// Ring 1 — 6 immediate neighbours, starting from E going clockwise.
 const RING1: [(i32, i32); 6] = [
-    ( 1,  0),   // E
-    ( 1, -1),   // NE
-    ( 0, -1),   // NW
-    (-1,  0),   // W
-    (-1,  1),   // SW
-    ( 0,  1),   // SE
+    (1, 0),  // E
+    (1, -1), // NE
+    (0, -1), // NW
+    (-1, 0), // W
+    (-1, 1), // SW
+    (0, 1),  // SE
 ];
 
 /// Ring 2 — 12 cells at axial distance 2, starting from E going clockwise.
 const RING2: [(i32, i32); 12] = [
-    ( 2,  0),   // E  + E
-    ( 2, -1),   // E  + NE
-    ( 2, -2),   // NE + NE
-    ( 1, -2),   // NE + NW
-    ( 0, -2),   // NW + NW
-    (-1, -1),   // NW + W
-    (-2,  0),   // W  + W
-    (-2,  1),   // W  + SW
-    (-2,  2),   // SW + SW
-    (-1,  2),   // SW + SE
-    ( 0,  2),   // SE + SE
-    ( 1,  1),   // SE + E
+    (2, 0),   // E  + E
+    (2, -1),  // E  + NE
+    (2, -2),  // NE + NE
+    (1, -2),  // NE + NW
+    (0, -2),  // NW + NW
+    (-1, -1), // NW + W
+    (-2, 0),  // W  + W
+    (-2, 1),  // W  + SW
+    (-2, 2),  // SW + SW
+    (-1, 2),  // SW + SE
+    (0, 2),   // SE + SE
+    (1, 1),   // SE + E
 ];
 
 // ---------------------------------------------------------------------------
@@ -281,22 +277,66 @@ impl HexlanderLayout {
 
         for hand in 0u8..2 {
             // --- Main cluster (19 keys) ---
-            keys.push(HexKey { hand, index: 0, ring: 0, section: Section::Main, center: egui::Pos2::ZERO, ratio: None, action: None });
+            keys.push(HexKey {
+                hand,
+                index: 0,
+                ring: 0,
+                section: Section::Main,
+                center: egui::Pos2::ZERO,
+                ratio: None,
+                action: None,
+            });
             for (idx, &_) in RING1.iter().enumerate() {
-                keys.push(HexKey { hand, index: 1 + idx as u8, ring: 1, section: Section::Main, center: egui::Pos2::ZERO, ratio: None, action: None });
+                keys.push(HexKey {
+                    hand,
+                    index: 1 + idx as u8,
+                    ring: 1,
+                    section: Section::Main,
+                    center: egui::Pos2::ZERO,
+                    ratio: None,
+                    action: None,
+                });
             }
             for (idx, &_) in RING2.iter().enumerate() {
-                keys.push(HexKey { hand, index: 7 + idx as u8, ring: 2, section: Section::Main, center: egui::Pos2::ZERO, ratio: None, action: None });
+                keys.push(HexKey {
+                    hand,
+                    index: 7 + idx as u8,
+                    ring: 2,
+                    section: Section::Main,
+                    center: egui::Pos2::ZERO,
+                    ratio: None,
+                    action: None,
+                });
             }
 
             // --- Thumb cluster (7 keys: center + ring 1) ---
-            keys.push(HexKey { hand, index: 0, ring: 0, section: Section::Thumb, center: egui::Pos2::ZERO, ratio: None, action: None });
+            keys.push(HexKey {
+                hand,
+                index: 0,
+                ring: 0,
+                section: Section::Thumb,
+                center: egui::Pos2::ZERO,
+                ratio: None,
+                action: None,
+            });
             for (idx, &_) in RING1.iter().enumerate() {
-                keys.push(HexKey { hand, index: 1 + idx as u8, ring: 1, section: Section::Thumb, center: egui::Pos2::ZERO, ratio: None, action: None });
+                keys.push(HexKey {
+                    hand,
+                    index: 1 + idx as u8,
+                    ring: 1,
+                    section: Section::Thumb,
+                    center: egui::Pos2::ZERO,
+                    ratio: None,
+                    action: None,
+                });
             }
         }
 
-        HexlanderLayout { keys, hex_radius, keyboard_map: default_keyboard_map() }
+        HexlanderLayout {
+            keys,
+            hex_radius,
+            keyboard_map: default_keyboard_map(),
+        }
     }
 
     pub fn update_centers(&mut self, panel_rect: egui::Rect) {
@@ -320,7 +360,7 @@ impl HexlanderLayout {
 
         // Shift main clusters up slightly so thumbs fit beneath within the panel.
         let total_half_h = cluster_half_h + hex_gap + thumb_half_h;
-        let clamp_min = panel_rect.top()    + total_half_h;
+        let clamp_min = panel_rect.top() + total_half_h;
         let clamp_max = panel_rect.bottom() - total_half_h;
         let layout_cy = if clamp_min <= clamp_max {
             mid_y.clamp(clamp_min, clamp_max)
@@ -330,7 +370,7 @@ impl HexlanderLayout {
 
         // Main cluster horizontal centers (gap of 2r between them).
         let gap = r * 2.0;
-        let left_cx  = mid_x - cluster_half_w - gap / 2.0;
+        let left_cx = mid_x - cluster_half_w - gap / 2.0;
         let right_cx = mid_x + cluster_half_w + gap / 2.0;
 
         // Main cluster vertical center — shifted upward so thumbs fit.
@@ -345,7 +385,7 @@ impl HexlanderLayout {
         // Thumbs sit inward toward center: half the main cluster width apart from
         // the screen center, with one hex gap between them.
         let thumb_half_gap = r * 1.5; // half the gap between the two thumb clusters
-        let left_thumb_cx  = mid_x - thumb_half_gap - sq3 * r; // center of left thumb
+        let left_thumb_cx = mid_x - thumb_half_gap - sq3 * r; // center of left thumb
         let right_thumb_cx = mid_x + thumb_half_gap + sq3 * r; // center of right thumb
 
         // Build axial lookup tables.
@@ -375,7 +415,11 @@ impl HexlanderLayout {
                 }
                 Section::Thumb => {
                     let (q, rv) = thumb_axial[key.index as usize];
-                    let cx = if key.hand == 0 { left_thumb_cx } else { right_thumb_cx };
+                    let cx = if key.hand == 0 {
+                        left_thumb_cx
+                    } else {
+                        right_thumb_cx
+                    };
                     let px = cx + r * 1.5 * q as f32;
                     let py = thumb_cy + r * (sq3 / 2.0 * q as f32 + sq3 * rv as f32);
                     key.center = egui::Pos2::new(px, py);
@@ -407,14 +451,16 @@ impl HexlanderLayout {
 
     /// Returns the key under `pos`, if any.
     pub fn key_at(&self, pos: egui::Pos2) -> Option<&HexKey> {
-        self.keys.iter().rev().find(|k| {
-            Self::point_in_hex(pos, k.center, self.hex_radius)
-        })
+        self.keys
+            .iter()
+            .rev()
+            .find(|k| Self::point_in_hex(pos, k.center, self.hex_radius))
     }
 
     /// Returns the physical keyboard key bound to the given hex key, if any.
     pub fn bound_key(&self, hand: u8, index: u8, section: Section) -> Option<PhysicalKey> {
-        self.keyboard_map.iter()
+        self.keyboard_map
+            .iter()
             .find(|(_, &(h, i, s))| h == hand && i == index && s == section)
             .map(|(&k, _)| k)
     }

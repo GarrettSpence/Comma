@@ -44,19 +44,34 @@ impl AudioEngine {
 
         let stream = match sample_format {
             SampleFormat::F32 => build_stream_f32(
-                &device, &stream_config, Arc::clone(&shared_notes), sample_rate, channels,
+                &device,
+                &stream_config,
+                Arc::clone(&shared_notes),
+                sample_rate,
+                channels,
             )?,
             SampleFormat::I16 => build_stream_i16(
-                &device, &stream_config, Arc::clone(&shared_notes), sample_rate, channels,
+                &device,
+                &stream_config,
+                Arc::clone(&shared_notes),
+                sample_rate,
+                channels,
             )?,
             SampleFormat::U16 => build_stream_u16(
-                &device, &stream_config, Arc::clone(&shared_notes), sample_rate, channels,
+                &device,
+                &stream_config,
+                Arc::clone(&shared_notes),
+                sample_rate,
+                channels,
             )?,
             _ => return Err("Unsupported sample format".into()),
         };
 
         stream.play()?;
-        Ok(AudioEngine { shared_notes, _stream: stream })
+        Ok(AudioEngine {
+            shared_notes,
+            _stream: stream,
+        })
     }
 
     /// Begin playing a sustained sine tone identified by `id`.
@@ -66,7 +81,13 @@ impl AudioEngine {
         if notes.iter().any(|n| n.id == id && n.held) {
             return;
         }
-        notes.push(ActiveNote { id, frequency, phase: 0.0, held: true, fade_samples: 0 });
+        notes.push(ActiveNote {
+            id,
+            frequency,
+            phase: 0.0,
+            held: true,
+            fade_samples: 0,
+        });
     }
 
     /// Release a sustained note by id, triggering a short fade-out.

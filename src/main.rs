@@ -1,8 +1,8 @@
 mod app;
 mod audio;
 mod config;
-mod keyboard;
 mod hexlander;
+mod keyboard;
 
 use app::CommaApp;
 
@@ -18,9 +18,5 @@ fn main() -> Result<(), eframe::Error> {
         ..Default::default()
     };
 
-    eframe::run_native(
-        "Comma",
-        native_options,
-        Box::new(|_cc| Ok(Box::new(app))),
-    )
+    eframe::run_native("Comma", native_options, Box::new(|_cc| Ok(Box::new(app))))
 }

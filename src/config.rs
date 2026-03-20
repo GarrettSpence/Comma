@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::hexlander::{
-    default_keyboard_map, key_from_str, key_map_id, hexlander_kb_str,
-    parse_hexlander_kb_str, HexlanderLayout, PhysicalKey, Section, ThumbAction,
+    default_keyboard_map, hexlander_kb_str, key_from_str, key_map_id, parse_hexlander_kb_str,
+    HexlanderLayout, PhysicalKey, Section, ThumbAction,
 };
 
 fn map_path() -> Option<PathBuf> {
@@ -33,7 +33,9 @@ struct SaveFile {
 
 pub fn load(layout: &mut HexlanderLayout) {
     let Some(path) = map_path() else { return };
-    let Ok(bytes) = std::fs::read(&path) else { return };
+    let Ok(bytes) = std::fs::read(&path) else {
+        return;
+    };
 
     // Try new format first.
     if let Ok(file) = serde_json::from_slice::<SaveFile>(&bytes) {
@@ -68,18 +70,23 @@ pub fn save(layout: &HexlanderLayout) {
         .keys
         .iter()
         .filter(|k| k.section == Section::Thumb)
-        .filter_map(|k| k.action.map(|a| (key_map_id(k.hand, k.index), a.to_str().to_owned())))
+        .filter_map(|k| {
+            k.action
+                .map(|a| (key_map_id(k.hand, k.index), a.to_str().to_owned()))
+        })
         .collect();
 
     let keyboard_map: HashMap<String, String> = layout
         .keyboard_map
         .iter()
-        .map(|(&k, &(hand, index, section))| {
-            (k.to_str(), hexlander_kb_str(hand, index, section))
-        })
+        .map(|(&k, &(hand, index, section))| (k.to_str(), hexlander_kb_str(hand, index, section)))
         .collect();
 
-    let file = SaveFile { ratios, thumb_actions, keyboard_map };
+    let file = SaveFile {
+        ratios,
+        thumb_actions,
+        keyboard_map,
+    };
     if let Ok(json) = serde_json::to_string_pretty(&file) {
         let _ = std::fs::write(&path, json);
     }
@@ -90,13 +97,21 @@ pub fn save(layout: &HexlanderLayout) {
 // ---------------------------------------------------------------------------
 
 fn apply_ratios(layout: &mut HexlanderLayout, map: &HashMap<String, (u32, u32)>) {
-    for key in layout.keys.iter_mut().filter(|k| k.section == Section::Main) {
+    for key in layout
+        .keys
+        .iter_mut()
+        .filter(|k| k.section == Section::Main)
+    {
         key.ratio = map.get(&key_map_id(key.hand, key.index)).copied();
     }
 }
 
 fn apply_actions(layout: &mut HexlanderLayout, map: &HashMap<String, String>) {
-    for key in layout.keys.iter_mut().filter(|k| k.section == Section::Thumb) {
+    for key in layout
+        .keys
+        .iter_mut()
+        .filter(|k| k.section == Section::Thumb)
+    {
         key.action = map
             .get(&key_map_id(key.hand, key.index))
             .and_then(|s| ThumbAction::from_str(s));
@@ -120,4 +135,6 @@ fn apply_keyboard_map(layout: &mut HexlanderLayout, map: &HashMap<String, String
 
 // Suppress unused-import warning — key_from_str is still pub API used elsewhere.
 #[allow(dead_code)]
-fn _keep_key_from_str_alive() { let _ = key_from_str("A"); }
+fn _keep_key_from_str_alive() {
+    let _ = key_from_str("A");
+}

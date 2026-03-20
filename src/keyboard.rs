@@ -189,8 +189,9 @@ impl KeyboardLayout {
 
     /// Returns a reference to the key whose hexagon contains `pos`.
     pub fn key_at(&self, pos: egui::Pos2) -> Option<&Key> {
-        self.keys.iter().rev().find(|k| {
-            Self::point_in_hex(pos, k.center, self.hex_radius)
-        })
+        self.keys
+            .iter()
+            .rev()
+            .find(|k| Self::point_in_hex(pos, k.center, self.hex_radius))
     }
 }
