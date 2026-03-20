@@ -1,0 +1,61 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: comma
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: comma.exe
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact: comma
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      # cpal needs ALSA headers on Linux
+      - name: Install Linux audio deps
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get install -y libasound2-dev pkg-config
+
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: comma-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/${{ matrix.artifact }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            comma-x86_64-unknown-linux-gnu/comma
+            comma-x86_64-pc-windows-msvc/comma.exe
+            comma-aarch64-apple-darwin/comma
