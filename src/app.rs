@@ -8,6 +8,8 @@ use crate::audio::AudioEngine;
 use crate::hexlander::{HexlanderLayout, PhysicalKey, Section, ThumbAction, ALL_THUMB_ACTIONS};
 use crate::keyboard::KeyboardLayout;
 
+type KeyEditData = (u8, u8, u8, Section, Pos2, Option<(u32, u32)>, Option<ThumbAction>);
+
 /// Which keyboard layout is displayed in the bottom panel.
 #[derive(Clone, Copy, PartialEq)]
 pub enum LayoutMode {
@@ -762,14 +764,14 @@ fn render_timeline(
             // semitones from n, i.e. f_n * 2^((m-n)/2 / 12).
             let prev_white = |n: i32| -> i32 {
                 let mut m = n - 1;
-                while !WHITE_SEMITONES.contains(&(m.rem_euclid(12) as i32)) {
+                while !WHITE_SEMITONES.contains(&m.rem_euclid(12)) {
                     m -= 1;
                 }
                 m
             };
             let next_white = |n: i32| -> i32 {
                 let mut m = n + 1;
-                while !WHITE_SEMITONES.contains(&(m.rem_euclid(12) as i32)) {
+                while !WHITE_SEMITONES.contains(&m.rem_euclid(12)) {
                     m += 1;
                 }
                 m
@@ -1987,15 +1989,7 @@ impl CommaApp {
         );
 
         // Collect key data before borrowing self mutably for the popups.
-        let key_data: Vec<(
-            u8,
-            u8,
-            u8,
-            Section,
-            Pos2,
-            Option<(u32, u32)>,
-            Option<ThumbAction>,
-        )> = self
+        let key_data: Vec<KeyEditData> = self
             .hexlander
             .keys
             .iter()
@@ -2244,14 +2238,12 @@ impl CommaApp {
                         egui::ComboBox::from_id_salt("thumb_action_combo")
                             .selected_text(current_label)
                             .show_ui(ui, |ui| {
-                                if ui
-                                    .selectable_value(
-                                        &mut self.thumb_action_selection,
-                                        None,
-                                        "None (unassigned)",
-                                    )
-                                    .clicked()
-                                {}
+                                ui.selectable_value(
+                                    &mut self.thumb_action_selection,
+                                    None,
+                                    "None (unassigned)",
+                                )
+                                .clicked();
 
                                 for (i, action) in ALL_THUMB_ACTIONS.iter().enumerate() {
                                     ui.selectable_value(
