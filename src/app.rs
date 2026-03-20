@@ -8,7 +8,15 @@ use crate::audio::AudioEngine;
 use crate::hexlander::{HexlanderLayout, PhysicalKey, Section, ThumbAction, ALL_THUMB_ACTIONS};
 use crate::keyboard::KeyboardLayout;
 
-type KeyEditData = (u8, u8, u8, Section, Pos2, Option<(u32, u32)>, Option<ThumbAction>);
+type KeyEditData = (
+    u8,
+    u8,
+    u8,
+    Section,
+    Pos2,
+    Option<(u32, u32)>,
+    Option<ThumbAction>,
+);
 
 /// Which keyboard layout is displayed in the bottom panel.
 #[derive(Clone, Copy, PartialEq)]
