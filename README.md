@@ -4,7 +4,7 @@ A just-intonation microtonal synthesizer with an isomorphic hexagonal keyboard, 
 
 Comma lets you play and explore ratio-based pitch systems in real time. Instead of fixed 12-tone equal temperament, every note is tuned to a pure mathematical ratio relative to a shifting fundamental — so the harmonic relationships between notes are always exact.
 
-![screenshot placeholder](docs/screenshot.png)
+![screenshot](screenshot.png)
 
 ## Features
 
