@@ -171,8 +171,17 @@ impl eframe::App for CommaApp {
             let fb = b.0 as f32 / b.1 as f32;
             fa.partial_cmp(&fb).unwrap()
         });
-        // Collect the active frequencies for the waveform display.
-        let active_freq_list: Vec<f32> = self.active_freqs.values().copied().collect();
+        // Collect the active frequencies with hand info for the timeline display.
+        // Hand is encoded in the note ID: bits 8-15 hold the hand index (0=left, 1=right).
+        // IDs >= 0x8000_0000 are Hexlander keys; lower IDs are Bosanquet (hand=2=unknown).
+        let active_freq_list: Vec<(f32, u8)> = self.active_freqs.iter().map(|(&id, &freq)| {
+            let hand = if id >= 0x8000_0000 {
+                ((id >> 8) & 0xFF) as u8  // 0 = left, 1 = right
+            } else {
+                2  // Bosanquet — no hand distinction
+            };
+            (freq, hand)
+        }).collect();
         egui::TopBottomPanel::top("timeline_panel")
             .exact_height(half_height)
             .show(ctx, |ui| {
@@ -223,7 +232,7 @@ fn render_timeline(
     ui: &mut egui::Ui,
     freq: Option<f32>,
     assigned_ratios: &[(u32, u32)],
-    active_freqs: &[f32],
+    active_freqs: &[(f32, u8)],  // (frequency, hand): 0=left, 1=right, 2=Bosanquet
     timeline_scale: &mut TimelineScale,
     edo_overlay: &mut EdoOverlay,
     piano_range: &mut PianoRange,
@@ -502,8 +511,8 @@ fn render_timeline(
                 // then extend by the full ratio range from each endpoint.
                 let lo_ratio = assigned_ratios.first().map(|&(n, d)| n as f32 / d as f32).unwrap_or(0.5);
                 let hi_ratio = assigned_ratios.last().map(|&(n, d)| n as f32 / d as f32).unwrap_or(2.0);
-                let min_held = active_freqs.iter().cloned().fold(f32::INFINITY, f32::min);
-                let max_held = active_freqs.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+                let min_held = active_freqs.iter().map(|&(f, _)| f).fold(f32::INFINITY, f32::min);
+                let max_held = active_freqs.iter().map(|&(f, _)| f).fold(f32::NEG_INFINITY, f32::max);
                 let lo = min_held * lo_ratio;
                 let hi = max_held * hi_ratio;
                 if hi / lo < min_span_ratio {
@@ -868,10 +877,11 @@ fn render_timeline(
         );
     }
 
-    // --- Option 1: Active Markers — orange ticks + ratio labels for held notes ---
+    // --- Option 1: Active Markers — color-coded ticks + ratio labels for held notes ---
     if *harmony_display == HarmonyDisplay::ActiveMarkers && !active_freqs.is_empty() {
-        // Collect (x, label, hz_value) for each held frequency.
-        let mut held_markers: Vec<(f32, String, f32)> = active_freqs.iter().map(|&f| {
+        // Count notes per hand to assign gradient offsets within each hand's scheme.
+        // Sort by frequency so lower notes get the "brighter" shade of each scheme.
+        let mut held_markers: Vec<(f32, String, f32, u8)> = active_freqs.iter().map(|&(f, hand)| {
             let t = freq_to_t(f).clamp(0.0, 1.0);
             let x = draw_left + draw_width * t;
             let ratio_val = f / hz;
@@ -881,15 +891,52 @@ fn render_timeline(
                 let (p, q) = best_rational(ratio_val, 0.01, 64);
                 format!("{}:{}", p, q)
             };
-            (x, label, f)
+            (x, label, f, hand)
         }).collect();
         held_markers.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
 
-        // Stagger labels into two rows to avoid overlap (same logic as existing markers).
+        // Assign per-hand note indices so each note gets a slightly different shade.
+        let mut hand_counts = [0usize; 3];
+        let mut hand_note_idx: Vec<usize> = vec![0; held_markers.len()];
+        for (i, (_, _, _, hand)) in held_markers.iter().enumerate() {
+            hand_note_idx[i] = hand_counts[*hand as usize];
+            hand_counts[*hand as usize] += 1;
+        }
+
+        // Color palette per hand. Each entry is (r, g, b) for the base tone.
+        // Left hand: blue family. Right hand: teal/green family. Bosanquet: orange.
+        let note_color = |hand: u8, note_idx: usize, total: usize| -> Color32 {
+            let t = if total <= 1 { 0.0_f32 } else { note_idx as f32 / (total - 1) as f32 };
+            match hand {
+                0 => {
+                    // Left hand: vivid blue (bright) → muted violet-blue (darker)
+                    let r = (80.0  + t * 40.0)  as u8;
+                    let g = (150.0 - t * 60.0)  as u8;
+                    let b = (255.0 - t * 40.0)  as u8;
+                    Color32::from_rgb(r, g, b)
+                }
+                1 => {
+                    // Right hand: vivid teal (bright) → muted sage-green (darker)
+                    let r = (60.0  + t * 20.0)  as u8;
+                    let g = (220.0 - t * 60.0)  as u8;
+                    let b = (180.0 - t * 80.0)  as u8;
+                    Color32::from_rgb(r, g, b)
+                }
+                _ => {
+                    // Bosanquet / unknown: amber-orange gradient
+                    let r = (255.0 - t * 20.0)  as u8;
+                    let g = (160.0 - t * 40.0)  as u8;
+                    let b = (60.0  + t * 20.0)  as u8;
+                    Color32::from_rgb(r, g, b)
+                }
+            }
+        };
+
+        // Stagger labels into two rows to avoid overlap.
         let label_min_gap = 50.0_f32;
         let mut last_x_row = [f32::NEG_INFINITY, f32::NEG_INFINITY];
         let mut row_assign: Vec<u8> = vec![0; held_markers.len()];
-        for (i, (x, _, _)) in held_markers.iter().enumerate() {
+        for (i, (x, _, _, _)) in held_markers.iter().enumerate() {
             let preferred: u8 = if last_x_row[0] <= last_x_row[1] { 0 } else { 1 };
             let other: u8 = 1 - preferred;
             let row = if x - last_x_row[preferred as usize] >= label_min_gap { preferred }
@@ -899,8 +946,15 @@ fn render_timeline(
             last_x_row[row as usize] = *x;
         }
 
-        for (i, (x, label, f_held)) in held_markers.iter().enumerate() {
-            let tick_color = Color32::from_rgb(255, 160, 60);
+        for (i, (x, label, f_held, hand)) in held_markers.iter().enumerate() {
+            let total_for_hand = hand_counts[*hand as usize];
+            let tick_color = note_color(*hand, hand_note_idx[i], total_for_hand);
+            let hz_color = Color32::from_rgba_premultiplied(
+                (tick_color.r() as f32 * 0.75) as u8,
+                (tick_color.g() as f32 * 0.75) as u8,
+                (tick_color.b() as f32 * 0.75) as u8,
+                255,
+            );
             // Tall tick spanning both label rows down to piano top.
             painter.line_segment(
                 [Pos2::new(*x, row_a_y - 4.0), Pos2::new(*x, piano_top)],
@@ -928,9 +982,32 @@ fn render_timeline(
                 text_align,
                 format!("{:.1}Hz", f_held),
                 FontId::proportional(9.0),
-                Color32::from_rgb(200, 120, 40),
+                hz_color,
             );
         }
+
+        // --- Gold fundamental bar: vertical line at the 1:1 position for each active note ---
+        // Each held note contributes a gold bar at its own fundamental (hz at time of press).
+        // In harmonic mode all notes share the same fundamental; in melodic mode they may differ,
+        // but we represent the current fundamental (hz) which is what the app tracks.
+        // We draw one bar per unique fundamental frequency across all active notes.
+        // Since active_freqs stores frequencies (not fundamentals), we approximate: the
+        // fundamental for a note is the current `hz` value — all markers are relative to it.
+        // So a single gold bar at `hz` covers the 1:1 position for all active notes.
+        let fund_t = freq_to_t(hz).clamp(0.0, 1.0);
+        let fund_x = draw_left + draw_width * fund_t;
+        painter.line_segment(
+            [Pos2::new(fund_x, piano_top), Pos2::new(fund_x, piano_bottom)],
+            Stroke::new(2.0, Color32::from_rgb(212, 175, 55)),
+        );
+        // Small label above the bar.
+        painter.text(
+            Pos2::new(fund_x, piano_top - 2.0),
+            egui::Align2::CENTER_BOTTOM,
+            "1:1",
+            FontId::proportional(9.0),
+            Color32::from_rgb(212, 175, 55),
+        );
     }
 
     // --- Waveform display ---
@@ -963,7 +1040,7 @@ fn render_timeline(
             let bar_top = wave_top + (wave_height - bar_h) * 0.5;
             let bar_bottom = bar_top + bar_h;
             let voices: Vec<f32> = if !active_freqs.is_empty() {
-                active_freqs.to_vec()
+                active_freqs.iter().map(|&(f, _)| f).collect()
             } else {
                 vec![hz]
             };
@@ -1073,7 +1150,7 @@ fn render_timeline(
                 );
             } else {
                 // Sort frequencies so pairs are always low:high.
-                let mut sorted = active_freqs.to_vec();
+                let mut sorted: Vec<f32> = active_freqs.iter().map(|&(f, _)| f).collect();
                 sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
                 let mut pair_count = 0;
                 'outer: for i in 0..sorted.len() {
@@ -1105,7 +1182,7 @@ fn render_timeline(
                 [Pos2::new(wave_draw_left, wave_center_y), Pos2::new(wave_draw_left + wave_draw_width, wave_center_y)],
                 Stroke::new(1.0, Color32::from_rgb(60, 60, 80)),
             );
-            let freqs_to_draw: Vec<f32> = if !active_freqs.is_empty() { active_freqs.to_vec() } else { vec![hz] };
+            let freqs_to_draw: Vec<f32> = if !active_freqs.is_empty() { active_freqs.iter().map(|&(f, _)| f).collect() } else { vec![hz] };
             let t_total = 0.020_f32;
             let points: Vec<Pos2> = (0..512usize).map(|i| {
                 let t = i as f32 / 511.0 * t_total;
@@ -1152,7 +1229,7 @@ fn render_timeline(
                     Color32::from_rgb(90, 90, 110),
                 );
             } else {
-                let mut sorted = active_freqs.to_vec();
+                let mut sorted: Vec<f32> = active_freqs.iter().map(|&(f, _)| f).collect();
                 sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
                 let mut pair_count = 0;
                 'outer2: for i in 0..sorted.len() {
@@ -1193,7 +1270,7 @@ fn render_timeline(
                 [Pos2::new(wave_draw_left, wave_center_y), Pos2::new(wave_draw_left + wave_draw_width, wave_center_y)],
                 Stroke::new(1.0, Color32::from_rgb(60, 60, 80)),
             );
-            let freqs_to_draw: Vec<f32> = if !active_freqs.is_empty() { active_freqs.to_vec() } else { vec![hz] };
+            let freqs_to_draw: Vec<f32> = if !active_freqs.is_empty() { active_freqs.iter().map(|&(f, _)| f).collect() } else { vec![hz] };
             let t_total = 0.020_f32;
             let points: Vec<Pos2> = (0..512usize).map(|i| {
                 let t = i as f32 / 511.0 * t_total;
@@ -1216,7 +1293,7 @@ fn render_timeline(
 
             // Use the held frequencies; fall back to just the current note if none held yet.
             let freqs_to_draw: Vec<f32> = if !active_freqs.is_empty() {
-                active_freqs.to_vec()
+                active_freqs.iter().map(|&(f, _)| f).collect()
             } else {
                 vec![hz]
             };
